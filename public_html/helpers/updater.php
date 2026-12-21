@@ -47,6 +47,35 @@ function m4_rrmdir(string $dir): void {
 }
 
 /**
+ * ¿Es un nombre de copia de seguridad válido (backup_AAAAMMDD_HHMMSS)?
+ */
+function m4_is_backup_name(string $name): bool {
+    return (bool)preg_match('/^backup_\d{8}_\d{6}$/', $name);
+}
+
+/**
+ * Ruta real de una copia dentro de la carpeta de backups (null si el nombre
+ * no es válido, no existe o se sale de la base con .. o enlaces).
+ */
+function m4_backup_dir(string $base, string $name): ?string {
+    if (!m4_is_backup_name($name)) {
+        return null;
+    }
+    $realBase = realpath($base);
+    if ($realBase === false) {
+        return null;
+    }
+    $real = realpath($base . '/' . $name);
+    if ($real === false || !is_dir($real)) {
+        return null;
+    }
+    if (strpos($real, $realBase . DIRECTORY_SEPARATOR) !== 0) {
+        return null;
+    }
+    return $real;
+}
+
+/**
  * Copia un árbol de ficheros aplicando remapeo y exclusiones.
  */
 function m4_copy_tree_mapped(string $src, string $dst, array $remap = [], array $sensitive = [], array $skipDirs = [], array $skipPrefixes = []): array {

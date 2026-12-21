@@ -26,6 +26,7 @@ function adminLayoutHead(array $opts = []) {
     $showSiteLink = $opts['show_site_link'] ?? true;
     $logoutUrl    = (string)($opts['logout_url'] ?? 'logout.php');
     $logoutConfirm = (bool)($opts['logout_confirm'] ?? false);
+    $wide         = (bool)($opts['wide'] ?? false);
     $lang = $_SESSION['lang'] ?? 'es';
 
     list($nav_dashboard, ) = t('admin_dashboard_title');
@@ -166,7 +167,7 @@ function adminLayoutHead(array $opts = []) {
 
     <!-- Main -->
     <main class="admin-main">
-        <div class="admin-container">
+        <div class="admin-container<?php echo $wide ? ' admin-container--wide' : ''; ?>">
     <?php
 }
 

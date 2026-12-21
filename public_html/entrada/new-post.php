@@ -49,6 +49,7 @@ adminLayoutHead([
     'h1'     => $pageTitle,
     'active' => 'new',
     'theme'  => $theme,
+    'wide'   => true,
 ]);
 ?>
 <?php if ($error !== null): ?>

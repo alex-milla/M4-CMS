@@ -19,6 +19,7 @@ require __DIR__ . '/../public_html/db/analytics.php';
 require __DIR__ . '/../public_html/helpers/i18n.php';
 require __DIR__ . '/../public_html/helpers/content.php';
 require __DIR__ . '/../public_html/helpers/system.php';
+require __DIR__ . '/../public_html/helpers/updater.php';
 
 $fail = 0;
 function check($label, $cond) {
@@ -380,6 +381,18 @@ putenv('M4_API_KEY_HASH');
 putenv('M4_API_SIGNING_SECRET');
 unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['HTTP_X_M4_TIMESTAMP'], $_SERVER['HTTP_X_M4_SIGNATURE']);
 $_SERVER['REMOTE_ADDR'] = '8.8.8.8';
+
+// --- Backups: nombres válidos y contención de rutas ---
+$bkpBase = sys_get_temp_dir() . '/m4_bkp_' . getmypid();
+@mkdir($bkpBase . '/backup_20260101_120000', 0777, true);
+file_put_contents($bkpBase . '/backup_20260101_120000/x.txt', 'x');
+check('backup nombre valido', m4_is_backup_name('backup_20260101_120000') === true);
+check('backup nombre invalido', m4_is_backup_name('../../evil') === false && m4_is_backup_name('backup_x') === false);
+check('backup dir valido dentro de la base', m4_backup_dir($bkpBase, 'backup_20260101_120000') !== null);
+check('backup dir inexistente', m4_backup_dir($bkpBase, 'backup_20990101_000000') === null);
+check('backup dir rechaza traversal', m4_backup_dir($bkpBase, '../backup_20260101_120000') === null);
+m4_rrmdir($bkpBase);
+check('backup dir eliminado', !is_dir($bkpBase));
 
 @unlink($tmpDb);
 @unlink($tmpAnalytics);

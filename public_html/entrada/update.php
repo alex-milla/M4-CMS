@@ -321,6 +321,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     exit;
                 }
             }
+        } elseif ($action === 'delete_backup') {
+            $name = (string)($_POST['backup'] ?? '');
+            $realDir = m4_backup_dir($backupBase, $name);
+            if ($realDir === null) {
+                $error = 'La copia de seguridad no existe o el nombre no es válido.';
+            } else {
+                m4_rrmdir($realDir);
+                if (is_dir($realDir)) {
+                    $error = t('update_delete_error')[0];
+                } else {
+                    logAdminEvent('backup_deleted', $name);
+                    $_SESSION['update_flash'] = ['success', t('update_backup_deleted')[0] . ' ' . $name];
+                    header('Location: update.php');
+                    exit;
+                }
+            }
         } else {
             $force = (($_POST['force'] ?? '') === '1');
             if (!$release) {
@@ -393,6 +409,8 @@ list($tbl_date, )          = t('update_tbl_date');
 list($tbl_actions, )       = t('update_tbl_actions');
 list($btn_restore, )       = t('update_btn_restore');
 list($confirm_restore, )   = t('update_confirm_restore');
+list($btn_delete_backup, ) = t('btn_delete');
+list($confirm_delete_backup, ) = t('update_confirm_delete_backup');
 ?>
 <?php adminLayoutHead([
     'title'  => $page_title,
@@ -487,7 +505,7 @@ list($confirm_restore, )   = t('update_confirm_restore');
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach (array_slice($backups, 0, 15) as $b): ?>
+                            <?php foreach ($backups as $b): ?>
                             <tr>
                                 <td class="mono"><?php echo htmlspecialchars($b['name']); ?></td>
                                 <td class="mono"><?php echo htmlspecialchars($b['time'] ? date('Y-m-d H:i:s', $b['time']) : ''); ?></td>
@@ -497,6 +515,12 @@ list($confirm_restore, )   = t('update_confirm_restore');
                                         <input type="hidden" name="action" value="restore">
                                         <input type="hidden" name="backup" value="<?php echo htmlspecialchars($b['name']); ?>">
                                         <button type="submit" class="action-btn" onclick="return confirm('<?php echo htmlspecialchars($confirm_restore, ENT_QUOTES); ?>');"><?php echo finsec_icon('refresh', 14); ?> <?php echo htmlspecialchars($btn_restore); ?></button>
+                                    </form>
+                                    <form method="POST" style="display:inline;" onsubmit="return confirm('<?php echo htmlspecialchars($confirm_delete_backup, ENT_QUOTES); ?>');">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="action" value="delete_backup">
+                                        <input type="hidden" name="backup" value="<?php echo htmlspecialchars($b['name']); ?>">
+                                        <button type="submit" class="action-btn delete"><?php echo finsec_icon('trash', 14); ?> <?php echo htmlspecialchars($btn_delete_backup); ?></button>
                                     </form>
                                 </td>
                             </tr>

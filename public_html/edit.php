@@ -93,16 +93,17 @@ $usedTags = getUsedTags();
     <?php list($edit_post_title_key, ) = t('nav_edit_post'); ?><title><?php echo htmlspecialchars($edit_post_title_key); ?></title>
     <link rel="stylesheet" href="assets/finsec.css">
     <style>
-        .edit-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+        .edit-container { max-width: 1480px; }
+        .edit-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 360px); gap: 24px; align-items: start; }
         .edit-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 20px; }
         .edit-card h3 { font-size: 0.95rem; margin-bottom: 14px; color: var(--text-1); display: flex; align-items: center; gap: 6px; }
-        .edit-title { width: 100%; font-size: 1.375rem; font-weight: 700; padding: 8px 0 12px; border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--text-1); }
-        .edit-title:focus { outline: none; border-bottom-color: var(--brand-500); }
-        .edit-permalink { font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-3); margin: 8px 0 16px; }
         .edit-form label { display: block; font-size: 0.8125rem; font-weight: 500; margin-bottom: 4px; color: var(--text-1); }
         .edit-form input, .edit-form select, .edit-form textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-md); background: var(--input-bg); color: var(--text-1); font-family: inherit; font-size: 0.875rem; }
         .edit-form input:focus, .edit-form select:focus, .edit-form textarea:focus { outline: none; border-color: transparent; box-shadow: 0 0 0 2px var(--brand-500); }
-        .edit-form textarea.edit-content { min-height: 420px; font-family: var(--font-mono); line-height: 1.6; }
+        .edit-form input.edit-title { font-size: 1.375rem; font-weight: 700; padding: 8px 0 12px; border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+        .edit-form input.edit-title:focus { box-shadow: none; border-bottom-color: var(--brand-500); }
+        .edit-permalink { font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-3); margin: 8px 0 16px; }
+        .edit-form textarea.edit-content { min-height: clamp(420px, 62vh, 880px); font-family: var(--font-mono); line-height: 1.6; }
         .edit-field { margin-bottom: 14px; }
         .edit-submit { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 16px; border: none; border-radius: var(--radius-md); background: var(--brand-500); color: #ffffff; font-weight: 600; cursor: pointer; }
         .edit-submit:hover { background: var(--brand-600); }
@@ -110,11 +111,12 @@ $usedTags = getUsedTags();
         .edit-tool { padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text-1); font-size: 0.75rem; cursor: pointer; }
         .edit-tool:hover { background: var(--muted); }
         .edit-help { font-size: 0.75rem; color: var(--text-3); }
-        @media (max-width: 860px) { .edit-grid { grid-template-columns: 1fr; } }
+        @media (min-width: 1025px) { .edit-side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; } }
+        @media (max-width: 1024px) { .edit-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body class="<?php echo themeClass($theme); ?>">
-    <div class="container">
+    <div class="container edit-container">
         <header class="site-header">
             <div>
                 <h1 class="site-title"><?php echo htmlspecialchars($cms_header); ?></h1>

@@ -269,6 +269,9 @@ function t($key) {
         'update_confirm_restore' => ['en' => 'Restore this backup? The current code will be backed up first.', 'es' => '¿Restaurar esta copia? El código actual se respaldará antes.'],
         'update_action_install' => ['en' => 'Update to', 'es' => 'Actualizar a'],
         'update_action_restore' => ['en' => 'Restore backup', 'es' => 'Restaurar copia'],
+        'update_confirm_delete_backup' => ['en' => 'Delete this backup permanently? This cannot be undone.', 'es' => '¿Eliminar esta copia de forma permanente? No se puede deshacer.'],
+        'update_backup_deleted' => ['en' => 'Backup deleted:', 'es' => 'Copia eliminada:'],
+        'update_delete_error' => ['en' => 'Could not delete the backup (check write permissions).', 'es' => 'No se pudo eliminar la copia (revisa los permisos de escritura).'],
 
         // --- Bloques (widgets) ---
         'nav_widgets' => ['en' => 'Blocks', 'es' => 'Bloques'],
