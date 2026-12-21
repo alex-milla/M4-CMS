@@ -61,6 +61,10 @@ try {
 // --- Credential verification: verifyAdminCredential() vive en db/functions.php ---
 
 $error = null;
+// Destino tras el login (p. ej. volver al consentimiento OAuth). Solo rutas
+// locales: nunca URLs absolutas ni "//host".
+$next = (string)($_POST['next'] ?? $_GET['next'] ?? '');
+$safeNext = preg_match('#^/(?![\\\\/])[^\s]*$#', $next) ? $next : '';
 // IP real del cliente (detrás de Cloudflare/proxy se resuelve la IP del visitante)
 $clientIp = function_exists('m4_client_ip') ? m4_client_ip() : ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -85,7 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['admin_user'] = $user;
             $_SESSION['theme'] = $theme;
             session_write_close();
-            header('Location: posts.php');
+            header('Location: ' . ($safeNext !== '' ? $safeNext : 'posts.php'));
             exit;
         } else {
             logAdminEvent('login_fail', $user);
@@ -117,6 +121,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <!-- Tarjeta formulario -->
             <form method="POST" action="" class="login-card login-form">
                 <?php echo csrfField(); ?>
+                <input type="hidden" name="next" value="<?php echo htmlspecialchars($next); ?>">
                 <input type="hidden" name="theme_setting" value="<?php echo $theme; ?>">
 
                 <div>

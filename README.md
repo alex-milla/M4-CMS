@@ -67,10 +67,9 @@ Addresses belonging to a CDN edge are shown with a `proxy` badge and **cannot be
 The CMS exposes a server-to-server REST API so any external client (a script, a desktop or mobile app, a cloud service or an automation) can publish posts. It is neutral: HTTPS + JSON + HMAC-SHA256, no SDK and no dependency on a specific platform.
 
 - **Base URL:** `https://your-domain/api/v1`
-- **Authentication on every request** (no session, no cookies, no CSRF):
-  - `Authorization: Bearer m4_live_...`
-  - `X-M4-Timestamp: <unix seconds>` (rejected if it differs more than 300 s from the server clock)
-  - `X-M4-Signature: sha256=<hex>`: HMAC-SHA256 with the signing secret over `METHOD \n PATH \n TIMESTAMP \n SHA256(raw body)`
+- **Authentication on every request** (no session, no cookies, no CSRF), two equivalent profiles:
+  - **Signed API key**: `Authorization: Bearer m4_live_...`, `X-M4-Timestamp: <unix seconds>`, `X-M4-Nonce: <unique per request>` and `X-M4-Signature: sha256=<hex>` (HMAC-SHA256 over `METHOD \n PATH \n TIMESTAMP \n NONCE \n SHA256(raw body)`). Timestamps outside 300 s and replayed nonces are rejected.
+  - **OAuth 2.0**: `Authorization: Bearer <access token>` obtained with the authorization code + PKCE (S256) flow. Metadata at `/.well-known/oauth-authorization-server`; endpoints `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`. Scopes: `posts:read`, `posts:create`, `posts:publish`, `posts:update`.
 - **Endpoints:**
   - `GET /ping` — check credentials and signature
   - `POST /posts` — create a post (`draft` or `published`), idempotent per `external_id`
@@ -91,15 +90,19 @@ M4_API_MASTER_KEY=<64 hex chars, generated automatically on first use>
 
 A legacy single credential (`M4_API_KEY_HASH` + `M4_API_SIGNING_SECRET`) is still accepted and can be removed from the same page. Without any active key the API answers `503 api_not_configured`. Apache forwards the `Authorization` header to PHP via `.htaccess`; on Nginx add `fastcgi_param HTTP_AUTHORIZATION $http_authorization;`.
 
+OAuth clients are managed from the same admin page: exact HTTPS redirect URIs, allowed scopes and a secret shown only once (stored hashed). Access tokens expire after 60 minutes and refresh tokens rotate on every use; reusing a rotated token revokes the whole token family.
+
 ## Project structure
 
 ```
 public_html/
 ├── api/            Publishing API router (api/index.php)
+├── oauth/          OAuth 2.0 authorization server (authorize, token, revoke, metadata)
 ├── assets/         Frontend styles (FinSec)
 ├── db/             Database connection and data functions
 │   ├── analytics.php  Web analytics (own SQLite database: db/analytics.db)
-│   ├── api.php     Publishing API: auth, validation and data operations
+│   ├── api.php     Publishing API: auth, validation, key inventory and data operations
+│   ├── oauth.php   OAuth clients, authorization codes and tokens
 │   └── backups/    Update backups (web access denied)
 ├── entrada/        Admin panel (dashboard, posts, blocks, settings, logs, statistics, updates, login)
 ├── helpers/        i18n, theme, icons, content, session, auth, CSRF, client IP, analytics and blocks helpers

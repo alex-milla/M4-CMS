@@ -233,11 +233,13 @@ $apiSecret = str_repeat('k', 32);
 putenv('M4_API_KEY_HASH=' . hash('sha256', $apiKey));
 putenv('M4_API_SIGNING_SECRET=' . $apiSecret);
 
-function smoke_api_sign($method, $path, $body, $key, $secret, $ts = null) {
+function smoke_api_sign($method, $path, $body, $key, $secret, $ts = null, $nonce = null) {
     $ts = (string)($ts === null ? time() : $ts);
-    $signed = $method . "\n" . $path . "\n" . $ts . "\n" . hash('sha256', $body);
+    $nonce = $nonce ?? bin2hex(random_bytes(16));
+    $signed = $method . "\n" . $path . "\n" . $ts . "\n" . $nonce . "\n" . hash('sha256', $body);
     $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $key;
     $_SERVER['HTTP_X_M4_TIMESTAMP'] = $ts;
+    $_SERVER['HTTP_X_M4_NONCE'] = $nonce;
     $_SERVER['HTTP_X_M4_SIGNATURE'] = 'sha256=' . hash_hmac('sha256', $signed, $secret);
 }
 
@@ -263,6 +265,24 @@ check('api auth cuerpo alterado',
         smoke_api_sign('POST', '/api/v1/posts', '{"a":1}', $apiKey, $apiSecret);
         return m4_api_auth('POST', '/api/v1/posts', '{"a":2}') === 'unauthorized';
     })());
+
+// Vector de firma del contrato (sección 3.1): fija cómo se interpretan los bytes.
+$vectorSecret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+$vectorBody = '{"external_id":"cliente-2026-12-21-9f2c1a","status":"draft","title":"Título de prueba","content_text":"Primer párrafo."}';
+$vectorSig = m4_api_signature('POST', '/api/v1/posts', '1797854400', 'nonce-de-prueba-0001', $vectorBody, $vectorSecret);
+check('api firma vector del contrato', $vectorSig === 'sha256=13d0013949e8715c9f785c6145600477b5c63c8c562e3691ffa4349c61c00ee3');
+
+// Anti-replay: un nonce solo vale una vez.
+smoke_api_sign('GET', '/api/v1/ping', '', $apiKey, $apiSecret, null, 'nonce-replay-00000001');
+check('api nonce nuevo aceptado', m4_api_auth('GET', '/api/v1/ping', '') === 'ok');
+check('api nonce repetido rechazado', m4_api_auth('GET', '/api/v1/ping', '') === 'unauthorized');
+
+// Normalización del hash de idempotencia (valores por defecto y orden de claves).
+$normA = m4_api_normalize_payload(['external_id' => 'norm-00000001', 'title' => 'T', 'content_text' => 'C']);
+$normB = m4_api_normalize_payload(['content_text' => 'C', 'title' => 'T', 'external_id' => 'norm-00000001', 'status' => 'draft', 'tags' => [], 'metadata' => null]);
+$normC = m4_api_normalize_payload(['external_id' => 'norm-00000001', 'title' => 'T', 'content_text' => 'D']);
+check('api normaliza defaults', m4_api_payload_hash($normA) === m4_api_payload_hash($normB));
+check('api normaliza cambios', m4_api_payload_hash($normA) !== m4_api_payload_hash($normC));
 
 $publishedBefore = countPublishedPosts();
 $viewsBefore = (int)analytics_stats($from, $today)['actions'];
@@ -312,6 +332,7 @@ check('api slug reservado se renombra', $apiResCode === 201 && $apiResBody['slug
 list($apiUpdCode, $apiUpdBody) = m4_api_update_post($apiId, ['title' => 'Titulo actualizado']);
 check('api PATCH actualiza sin cambiar slug', $apiUpdCode === 200 && $apiUpdBody['slug'] === $apiSlug);
 check('api PATCH no cambia el estado', (string)getPostById($apiId)['status'] === 'published');
+check('api POST original tras PATCH -> 409', m4_api_create_post($apiData)[0] === 409);
 check('api PATCH post manual -> 404', m4_api_update_post((int)$id, ['title' => 'no'])[0] === 404);
 check('api publicar post manual -> 404', m4_api_publish_post((int)$id)[0] === 404);
 
@@ -429,6 +450,45 @@ putenv('M4_API_KEY_HASH');
 putenv('M4_API_SIGNING_SECRET');
 unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['HTTP_X_M4_TIMESTAMP'], $_SERVER['HTTP_X_M4_SIGNATURE']);
 $_SERVER['REMOTE_ADDR'] = '8.8.8.8';
+
+// --- OAuth 2.0: clientes, PKCE, tokens y reutilización ---
+$oauthClient = m4_oauth_client_create('Smoke OAuth', ['https://app.example.com/cb'], ['posts:read', 'posts:create']);
+check('oauth crea cliente', is_array($oauthClient) && $oauthClient['client_id'] !== '');
+check('oauth rechaza redirect no https', m4_oauth_client_create('x', ['http://app.example.com/cb'], ['posts:read']) === null);
+check('oauth rechaza sin scopes', m4_oauth_client_create('x', ['https://app.example.com/cb'], []) === null);
+check('oauth verifica secreto', m4_oauth_client_verify($oauthClient['client_id'], $oauthClient['client_secret']) === true);
+check('oauth rechaza secreto malo', m4_oauth_client_verify($oauthClient['client_id'], 'malo') === false);
+
+$oauthRedirect = 'https://app.example.com/cb';
+$oauthNow = time();
+$verifier = m4_oauth_random(48);
+$challenge = m4_oauth_b64url(hash('sha256', $verifier, true));
+$code = m4_oauth_authorization_create($oauthClient['client_id'], 'admin', 'posts:read posts:create', $challenge, $oauthRedirect, $oauthNow);
+check('oauth crea código', is_string($code) && $code !== '');
+
+$tokens = m4_oauth_exchange_code($code, $oauthClient['client_id'], $oauthRedirect, $verifier, $oauthNow);
+check('oauth intercambia código por tokens', isset($tokens['access_token'], $tokens['refresh_token']));
+check('oauth access válido', m4_oauth_access_principal($tokens['access_token'], $oauthNow) !== null);
+check('oauth access con alcances', in_array('posts:read', m4_oauth_access_principal($tokens['access_token'], $oauthNow)['scope'] ?? [], true));
+
+$reuse = m4_oauth_exchange_code($code, $oauthClient['client_id'], $oauthRedirect, $verifier, $oauthNow);
+check('oauth código reutilizado se rechaza', ($reuse['error'] ?? '') === 'invalid_grant');
+check('oauth familia revocada tras reutilizar', m4_oauth_access_principal($tokens['access_token'], $oauthNow) === null);
+
+$code2 = m4_oauth_authorization_create($oauthClient['client_id'], 'admin', 'posts:read', $challenge, $oauthRedirect, $oauthNow);
+$tokens2 = m4_oauth_exchange_code($code2, $oauthClient['client_id'], $oauthRedirect, $verifier, $oauthNow);
+$refreshed = m4_oauth_refresh_tokens($tokens2['refresh_token'], $oauthClient['client_id'], $oauthNow);
+check('oauth refresca tokens', isset($refreshed['access_token']) && $refreshed['access_token'] !== $tokens2['access_token']);
+$reuseRefresh = m4_oauth_refresh_tokens($tokens2['refresh_token'], $oauthClient['client_id'], $oauthNow);
+check('oauth refresh reutilizado se rechaza', ($reuseRefresh['error'] ?? '') === 'invalid_grant');
+check('oauth familia revocada tras reutilizar refresh', m4_oauth_access_principal($refreshed['access_token'], $oauthNow) === null);
+
+$code3 = m4_oauth_authorization_create($oauthClient['client_id'], 'admin', 'posts:read', $challenge, $oauthRedirect, $oauthNow);
+$badPkce = m4_oauth_exchange_code($code3, $oauthClient['client_id'], $oauthRedirect, m4_oauth_random(48), $oauthNow);
+check('oauth PKCE incorrecto se rechaza', ($badPkce['error'] ?? '') === 'invalid_grant');
+
+m4_oauth_client_delete($oauthClient['id']);
+check('oauth borra cliente y sus tokens', m4_oauth_client_by_id($oauthClient['client_id']) === null);
 
 // --- Backups: nombres válidos y contención de rutas ---
 $bkpBase = sys_get_temp_dir() . '/m4_bkp_' . getmypid();

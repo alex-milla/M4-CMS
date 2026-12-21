@@ -75,14 +75,73 @@ function createTable() {
         revoked_at DATETIME
     )";
 
+    // Nonces aceptados por la firma HMAC (anti-replay del Perfil A).
+    $sql_api_nonces = "CREATE TABLE IF NOT EXISTS api_nonces (
+        nonce_hash TEXT PRIMARY KEY,
+        seen_at INTEGER NOT NULL
+    )";
+
+    // OAuth 2.0: clientes, códigos de autorización y tokens (siempre hasheados).
+    $sql_oauth_clients = "CREATE TABLE IF NOT EXISTS oauth_clients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id TEXT UNIQUE NOT NULL,
+        client_secret_hash TEXT NOT NULL,
+        name TEXT NOT NULL,
+        redirect_uris TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )";
+    $sql_oauth_authorizations = "CREATE TABLE IF NOT EXISTS oauth_authorizations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id TEXT NOT NULL,
+        user TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        code_hash TEXT UNIQUE,
+        code_challenge TEXT,
+        redirect_uri TEXT,
+        expires_at INTEGER,
+        used_at INTEGER,
+        revoked_at INTEGER,
+        family_id TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )";
+    $sql_oauth_access = "CREATE TABLE IF NOT EXISTS oauth_access_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash TEXT UNIQUE NOT NULL,
+        authorization_id INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        user TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )";
+    $sql_oauth_refresh = "CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash TEXT UNIQUE NOT NULL,
+        authorization_id INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        rotated_at INTEGER,
+        revoked_at INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )";
+
     $db->exec($sql_posts);
     $db->exec($sql_settings);
     $db->exec($sql_categories);
     $db->exec($sql_widgets);
     $db->exec($sql_api_publications);
     $db->exec($sql_api_keys);
+    $db->exec($sql_api_nonces);
+    $db->exec($sql_oauth_clients);
+    $db->exec($sql_oauth_authorizations);
+    $db->exec($sql_oauth_access);
+    $db->exec($sql_oauth_refresh);
     $db->exec("CREATE INDEX IF NOT EXISTS idx_api_publications_post ON api_publications(post_id)");
     $db->exec("CREATE INDEX IF NOT EXISTS idx_api_keys_active ON api_keys(revoked_at)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_oauth_auth_client ON oauth_authorizations(client_id)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_oauth_access_auth ON oauth_access_tokens(authorization_id)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_oauth_refresh_auth ON oauth_refresh_tokens(authorization_id)");
 
     // Tabla de IPs bloqueadas manualmente (anti-fuerza bruta)
     if (function_exists('ensureBanTable')) ensureBanTable();
@@ -129,5 +188,6 @@ require_once __DIR__ . '/widgets.php';
 require_once __DIR__ . '/logs.php';
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/api.php';   // API de publicación remota (solo define funciones)
+require_once __DIR__ . '/oauth.php'; // OAuth 2.0 de la API (solo define funciones)
 
 syncAdminPath();

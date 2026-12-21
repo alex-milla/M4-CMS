@@ -264,6 +264,29 @@ function m4_api_header($name) {
     return (string)($_SERVER[$key] ?? '');
 }
 
+// Firma del Perfil A: HMAC-SHA256 sobre
+//   MÉTODO \n RUTA \n TIMESTAMP \n NONCE \n SHA256(cuerpo_crudo)
+function m4_api_signature($method, $path, $timestamp, $nonce, $rawBody, $secret) {
+    $signed = $method . "\n" . $path . "\n" . $timestamp . "\n" . $nonce . "\n" . hash('sha256', (string)$rawBody);
+    return 'sha256=' . hash_hmac('sha256', $signed, (string)$secret);
+}
+
+// Registra un nonce aceptado (guarda su SHA-256). Devuelve false si ya se vio
+// o si no se pudo guardar: en ambos casos la petición se rechaza.
+function m4_api_register_nonce($nonce, $now) {
+    global $db;
+    if (!$db) return false;
+    try {
+        // Purga de nonces fuera de la ventana anti-replay ampliada
+        $db->exec("DELETE FROM api_nonces WHERE seen_at < " . ((int)$now - 600));
+        $stmt = $db->prepare("INSERT INTO api_nonces (nonce_hash, seen_at) VALUES (?, ?)");
+        $stmt->execute([hash('sha256', (string)$nonce), (int)$now]);
+        return true;
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
 // ===== LÍMITES =====
 
 // Contador de peticiones por IP y minuto. Devuelve false si se supera el
@@ -322,10 +345,9 @@ function m4_api_auth_fails($ip, $minutes = M4_API_AUTH_WINDOW) {
 
 // ===== AUTENTICACIÓN =====
 
-// Verifica clave + firma contra el inventario (o la credencial heredada del
-// .env). Devuelve 'ok', 'unauthorized' o 'not_configured'.
-// No responde HTTP ni registra nada: eso lo hace el router.
-function m4_api_auth($method, $path, $rawBody, $now = null) {
+// Autentica el Perfil A (clave + firma + nonce). Devuelve 'ok',
+// 'unauthorized' o 'not_configured'. No responde HTTP ni registra nada.
+function m4_api_auth_profile_a($method, $path, $rawBody, $now = null) {
     global $db;
 
     if (!m4_api_configured()) return 'not_configured';
@@ -334,12 +356,13 @@ function m4_api_auth($method, $path, $rawBody, $now = null) {
     if ($auth === '') $auth = (string)($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
     if (!preg_match('/^Bearer\s+(\S+)$/', trim($auth), $m)) return 'unauthorized';
 
-    $ts  = m4_api_header('X-M4-Timestamp');
-    $sig = m4_api_header('X-M4-Signature');
-    $now = $now === null ? time() : (int)$now;
+    $ts    = m4_api_header('X-M4-Timestamp');
+    $nonce = m4_api_header('X-M4-Nonce');
+    $sig   = m4_api_header('X-M4-Signature');
+    $now   = $now === null ? time() : (int)$now;
     if (!ctype_digit($ts) || abs($now - (int)$ts) > M4_API_CLOCK_SKEW) return 'unauthorized';
+    if (!preg_match('/^[A-Za-z0-9._-]{16,64}$/', $nonce)) return 'unauthorized';
 
-    $signed = $method . "\n" . $path . "\n" . $ts . "\n" . hash('sha256', $rawBody);
     $presentedHash = hash('sha256', $m[1]);
 
     // Inventario de claves
@@ -350,8 +373,10 @@ function m4_api_auth($method, $path, $rawBody, $now = null) {
                 if (!hash_equals((string)$row['key_hash'], $presentedHash)) continue;
                 $secret = m4_api_decrypt_secret((string)$row['secret_enc']);
                 if ($secret === null) return 'unauthorized';
-                $expected = 'sha256=' . hash_hmac('sha256', $signed, $secret);
+                $expected = m4_api_signature($method, $path, $ts, $nonce, $rawBody, $secret);
                 if (!hash_equals($expected, $sig)) return 'unauthorized';
+                // Solo tras verificar la firma se registra el nonce.
+                if (!m4_api_register_nonce($nonce, $now)) return 'unauthorized';
                 $upd = $db->prepare("UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?");
                 $upd->execute([(int)$row['id']]);
                 return 'ok';
@@ -365,11 +390,44 @@ function m4_api_auth($method, $path, $rawBody, $now = null) {
     $keyHash = (string)m4_api_env('M4_API_KEY_HASH', '');
     $secret  = (string)m4_api_env('M4_API_SIGNING_SECRET', '');
     if ($keyHash !== '' && $secret !== '' && hash_equals(strtolower($keyHash), $presentedHash)) {
-        $expected = 'sha256=' . hash_hmac('sha256', $signed, $secret);
-        return hash_equals($expected, $sig) ? 'ok' : 'unauthorized';
+        $expected = m4_api_signature($method, $path, $ts, $nonce, $rawBody, $secret);
+        if (!hash_equals($expected, $sig)) return 'unauthorized';
+        return m4_api_register_nonce($nonce, $now) ? 'ok' : 'unauthorized';
     }
 
     return 'unauthorized';
+}
+
+// Autentica la petición (OAuth o Perfil A) y devuelve el principal:
+// ['status' => ok|unauthorized|not_configured, 'kind' => oauth|api_key,
+//  'scope' => [...], 'client_id' => ..., 'user' => ...]
+function m4_api_authenticate($method, $path, $rawBody, $now = null) {
+    $now = $now === null ? time() : (int)$now;
+    $empty = ['kind' => '', 'scope' => [], 'client_id' => '', 'user' => ''];
+
+    // 1) OAuth: access token opaco (sin firma ni nonce)
+    $auth = m4_api_header('Authorization');
+    if ($auth === '') $auth = (string)($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+    if (preg_match('/^Bearer\s+(\S+)$/', trim($auth), $m)) {
+        $principal = m4_oauth_access_principal($m[1], $now);
+        if ($principal) return ['status' => 'ok'] + $principal;
+    }
+
+    // 2) Perfil A: clave de API + firma HMAC + nonce
+    $status = m4_api_auth_profile_a($method, $path, $rawBody, $now);
+    if ($status === 'ok') {
+        return ['status' => 'ok', 'kind' => 'api_key', 'scope' => m4_oauth_scopes(), 'client_id' => '', 'user' => ''];
+    }
+    if ($status === 'not_configured' && m4_oauth_client_count() === 0) {
+        return ['status' => 'not_configured'] + $empty;
+    }
+    return ['status' => 'unauthorized'] + $empty;
+}
+
+// Compatibilidad: solo el estado de autenticación.
+function m4_api_auth($method, $path, $rawBody, $now = null) {
+    $principal = m4_api_authenticate($method, $path, $rawBody, $now);
+    return $principal['status'];
 }
 
 // ===== VALIDACIÓN DEL PAYLOAD =====
@@ -520,6 +578,22 @@ function m4_api_payload_hash(array $payload) {
     return hash('sha256', (string)json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 }
 
+// Objeto normalizado del contrato: solo los campos del payload con sus
+// valores por defecto aplicados. Así el mismo contenido enviado con otro
+// orden de claves o con un valor por defecto explícito da el mismo hash.
+function m4_api_normalize_payload(array $data) {
+    return [
+        'external_id'  => (string)($data['external_id'] ?? ''),
+        'status'       => (string)($data['status'] ?? 'draft'),
+        'title'        => (string)($data['title'] ?? ''),
+        'slug'         => array_key_exists('slug', $data) ? (string)$data['slug'] : null,
+        'category'     => array_key_exists('category', $data) ? (string)$data['category'] : null,
+        'tags'         => (isset($data['tags']) && is_array($data['tags'])) ? array_values($data['tags']) : [],
+        'content_text' => (string)($data['content_text'] ?? ''),
+        'metadata'     => array_key_exists('metadata', $data) ? $data['metadata'] : null,
+    ];
+}
+
 // ===== CONSULTAS =====
 
 // Publicación de la API por external_id, con los datos del post.
@@ -583,7 +657,7 @@ function m4_api_create_post(array $payload) {
     global $db;
 
     $externalId = (string)$payload['external_id'];
-    $hash = m4_api_payload_hash($payload);
+    $hash = m4_api_payload_hash(m4_api_normalize_payload($payload));
 
     $existing = m4_api_publication_by_external_id($externalId);
     if (!$existing) m4_api_drop_orphan_publication($externalId);
@@ -706,25 +780,28 @@ function m4_api_update_post($postId, array $payload) {
             $stmt = $db->prepare('UPDATE posts SET ' . implode(', ', $sets) . ' WHERE id = ?');
             $stmt->execute($params);
         }
+        // Tras un PATCH el payload original ya no representa el estado actual:
+        // se actualiza el hash para que un POST repetido del original dé 409.
+        $current = m4_api_publication_by_post_id($postId);
+        $merged = m4_api_normalize_payload([
+            'external_id'  => (string)$current['external_id'],
+            'status'       => (string)$current['status'],
+            'title'        => (string)$current['title'],
+            'slug'         => (string)$current['slug'],
+            'category'     => (string)$current['category'],
+            'tags'         => array_values(array_filter(array_map('trim', explode(',', (string)$current['tags'])))),
+            'content_text' => (string)$current['content'],
+            'metadata'     => $hasMetadata ? $payload['metadata'] : json_decode((string)$current['metadata_json'], true),
+        ]);
+        // Marca interna solo para el hash.
+        $merged['patched'] = true;
+        $newHash = m4_api_payload_hash($merged);
         if ($hasMetadata) {
-            // Tras un PATCH el payload original ya no representa el estado actual:
-            // se actualiza el hash para que un POST repetido del original dé 409.
-            $current = m4_api_publication_by_post_id($postId);
-            $merged = [
-                'external_id'  => (string)$current['external_id'],
-                'status'       => (string)$current['status'],
-                'title'        => (string)$current['title'],
-                'slug'         => (string)$current['slug'],
-                'category'     => (string)$current['category'],
-                'tags'         => array_values(array_filter(array_map('trim', explode(',', (string)$current['tags'])))) ,
-                'content_text' => (string)$current['content'],
-                'metadata'     => $payload['metadata'],
-            ];
             $stmt = $db->prepare("UPDATE api_publications SET metadata_json = ?, payload_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE post_id = ?");
-            $stmt->execute([$metadataJson, m4_api_payload_hash($merged), (int)$postId]);
+            $stmt->execute([$metadataJson, $newHash, (int)$postId]);
         } else {
-            $stmt = $db->prepare("UPDATE api_publications SET updated_at = CURRENT_TIMESTAMP WHERE post_id = ?");
-            $stmt->execute([(int)$postId]);
+            $stmt = $db->prepare("UPDATE api_publications SET payload_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE post_id = ?");
+            $stmt->execute([$newHash, (int)$postId]);
         }
         $db->commit();
     } catch (\Throwable $e) {

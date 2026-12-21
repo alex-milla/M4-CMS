@@ -22,6 +22,15 @@ function m4_api_error($status, $code, $fields = null) {
     m4_api_json($status, $data);
 }
 
+// Con OAuth, cada endpoint exige su alcance. Las claves de API tienen acceso
+// completo al contrato, así que no pasan por esta comprobación.
+function m4_api_require_scope(array $principal, $scope) {
+    if (($principal['kind'] ?? '') !== 'oauth') return;
+    if (in_array($scope, $principal['scope'] ?? [], true)) return;
+    header('WWW-Authenticate: Bearer error="insufficient_scope", scope="' . $scope . '"');
+    m4_api_error(403, 'insufficient_scope');
+}
+
 $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 
 // Ruta firmada: la ruta exacta pedida, sin query string. El routing usa esta
@@ -47,10 +56,11 @@ try {
     if (m4_api_auth_fails($ip) >= M4_API_AUTH_FAILS) m4_api_error(429, 'rate_limited');
 
     // Autenticación obligatoria en todos los endpoints.
-    $auth = m4_api_auth($method, $requestPath, $rawBody);
-    if ($auth === 'not_configured') m4_api_error(503, 'api_not_configured');
-    if ($auth !== 'ok') {
+    $principal = m4_api_authenticate($method, $requestPath, $rawBody);
+    if (($principal['status'] ?? '') === 'not_configured') m4_api_error(503, 'api_not_configured');
+    if (($principal['status'] ?? '') !== 'ok') {
         logAdminEvent('api_auth_fail', $method . ' ' . $requestPath);
+        header('WWW-Authenticate: Bearer error="invalid_token"');
         m4_api_error(401, 'unauthorized');
     }
 
@@ -69,6 +79,7 @@ try {
 
     // GET /api/v1/ping
     if ($method === 'GET' && $parts === ['ping']) {
+        m4_api_require_scope($principal, 'posts:read');
         m4_api_json(200, ['ok' => true, 'api_version' => M4_API_VERSION]);
     }
 
@@ -77,6 +88,7 @@ try {
         if (!is_array($payload)) m4_api_error(422, 'validation_failed', ['_' => 'must_be_object']);
         list($data, $fields) = m4_api_validate_post($payload, false);
         if (!empty($fields)) m4_api_error(422, 'validation_failed', $fields);
+        m4_api_require_scope($principal, ($data['status'] ?? 'draft') === 'published' ? 'posts:publish' : 'posts:create');
         list($status, $body) = m4_api_create_post($data);
         m4_api_json($status, $body);
     }
@@ -84,6 +96,7 @@ try {
     // POST /api/v1/posts/{id}/publish
     if ($method === 'POST' && count($parts) === 3 && $parts[0] === 'posts'
         && ctype_digit($parts[1]) && $parts[2] === 'publish') {
+        m4_api_require_scope($principal, 'posts:publish');
         list($status, $body) = m4_api_publish_post((int)$parts[1]);
         m4_api_json($status, $body);
     }
@@ -91,6 +104,7 @@ try {
     // GET /api/v1/posts/by-external-id/{external_id}
     if ($method === 'GET' && count($parts) === 3 && $parts[0] === 'posts'
         && $parts[1] === 'by-external-id') {
+        m4_api_require_scope($principal, 'posts:read');
         list($status, $body) = m4_api_find_by_external_id($parts[2]);
         m4_api_json($status, $body);
     }
@@ -100,6 +114,7 @@ try {
         if (!is_array($payload)) m4_api_error(422, 'validation_failed', ['_' => 'must_be_object']);
         list($data, $fields) = m4_api_validate_post($payload, true);
         if (!empty($fields)) m4_api_error(422, 'validation_failed', $fields);
+        m4_api_require_scope($principal, 'posts:update');
         list($status, $body) = m4_api_update_post((int)$parts[1], $data);
         m4_api_json($status, $body);
     }
