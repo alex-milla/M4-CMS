@@ -58,59 +58,107 @@ adminLayoutHead([
 </div>
 <?php endif; ?>
 
-<div class="admin-card">
-    <form method="POST" action="">
-        <?php echo csrfField(); ?>
-        <input type="hidden" name="post_save" value="1">
+<form method="POST" action="" class="editor-form">
+    <?php echo csrfField(); ?>
+    <input type="hidden" name="post_save" value="1">
 
-        <div class="admin-form-group">
-            <label for="title"><?php echo htmlspecialchars(t('field_title_label')[0]); ?></label>
-            <input type="text" id="title" name="title" placeholder="<?php echo htmlspecialchars(t('field_title_ph')[0]); ?>" required>
+    <div class="editor-grid">
+        <div class="editor-main">
+            <div class="admin-card editor-card">
+                <input type="text" id="title" name="title" class="editor-title"
+                       placeholder="<?php echo htmlspecialchars(t('field_title_ph')[0]); ?>" required>
+                <div class="editor-permalink" id="permalinkPreview">/slug-del-post</div>
+
+                <textarea id="content" name="content" class="editor-content" rows="18"
+                          placeholder="<?php echo htmlspecialchars(t('field_content_ph')[0]); ?>" required></textarea>
+
+                <div class="editor-content-tools">
+                    <button type="button" class="btn-link" onclick="insertCodeBlock()">
+                        <?php echo finsec_icon('code', 14); ?> <?php echo htmlspecialchars(t('editor_insert_code')[0]); ?>
+                    </button>
+                    <span class="editor-hint"><?php echo htmlspecialchars(t('help_post_code')[0]); ?></span>
+                </div>
+            </div>
         </div>
 
-        <div class="admin-form-group">
-            <label for="slug"><?php echo htmlspecialchars(t('lbl_slug')[0]); ?></label>
-            <input type="text" id="slug" name="slug" class="mono" placeholder="<?php echo htmlspecialchars(t('ph_slug')[0]); ?>">
-        </div>
+        <aside class="editor-side">
+            <div class="admin-card">
+                <h3><?php echo finsec_icon('check', 16); ?> <?php echo htmlspecialchars(t('editor_publish_box')[0]); ?></h3>
 
-        <div class="admin-form-group">
-            <label for="category"><?php echo htmlspecialchars(t('lbl_category')[0]); ?></label>
-            <input type="text" id="category" name="category" placeholder="<?php echo htmlspecialchars(t('ph_category')[0]); ?>" list="category-list">
-            <datalist id="category-list">
-                <?php foreach ($categories as $cat): ?><option value="<?php echo htmlspecialchars($cat); ?>"><?php endforeach; ?>
-            </datalist>
-        </div>
+                <div class="admin-form-group">
+                    <label for="status"><?php echo htmlspecialchars(t('lbl_status')[0]); ?></label>
+                    <select id="status" name="status">
+                        <option value="published"><?php echo htmlspecialchars(t('lbl_published')[0]); ?></option>
+                        <option value="draft"><?php echo htmlspecialchars(t('lbl_draft')[0]); ?></option>
+                    </select>
+                </div>
 
-        <div class="admin-form-group">
-            <label for="tags"><?php echo htmlspecialchars(t('lbl_tags')[0]); ?></label>
-            <input type="text" id="tags" name="tags" placeholder="<?php echo htmlspecialchars(t('ph_tags')[0]); ?>" list="tags-list">
-            <datalist id="tags-list">
-                <?php foreach ($usedTags as $tg): ?><option value="<?php echo htmlspecialchars($tg); ?>"><?php endforeach; ?>
-            </datalist>
-        </div>
+                <div class="admin-form-group">
+                    <label for="created_at"><?php echo htmlspecialchars(t('lbl_publish_date')[0]); ?></label>
+                    <input type="datetime-local" id="created_at" name="created_at">
+                    <p class="help-text" style="margin:6px 0 0;font-size:0.75rem;"><?php echo htmlspecialchars(t('help_publish_date')[0]); ?></p>
+                </div>
 
-        <div class="admin-form-group">
-            <label for="status"><?php echo htmlspecialchars(t('lbl_status')[0]); ?></label>
-            <select id="status" name="status">
-                <option value="published"><?php echo htmlspecialchars(t('lbl_published')[0]); ?></option>
-                <option value="draft"><?php echo htmlspecialchars(t('lbl_draft')[0]); ?></option>
-            </select>
-        </div>
+                <button type="submit" class="btn-primary editor-submit"><?php echo finsec_icon('check', 16); ?> <?php echo htmlspecialchars(t('btn_save_post')[0]); ?></button>
+            </div>
 
-        <div class="admin-form-group">
-            <label for="created_at"><?php echo htmlspecialchars(t('lbl_publish_date')[0]); ?></label>
-            <input type="datetime-local" id="created_at" name="created_at">
-            <p class="help-text" style="margin:6px 0 0;font-size:0.75rem;color:var(--text-3);"><?php echo htmlspecialchars(t('help_publish_date')[0]); ?></p>
-        </div>
+            <div class="admin-card">
+                <h3><?php echo finsec_icon('tag', 16); ?> <?php echo htmlspecialchars(t('editor_organize_box')[0]); ?></h3>
 
-        <div class="admin-form-group">
-            <label for="content"><?php echo htmlspecialchars(t('field_content_label')[0]); ?></label>
-            <textarea id="content" name="content" rows="10" placeholder="<?php echo htmlspecialchars(t('field_content_ph')[0]); ?>" required></textarea>
-            <p class="help-text" style="margin:6px 0 0;font-size:0.75rem;color:var(--text-3);"><?php echo htmlspecialchars(t('help_post_code')[0]); ?></p>
-        </div>
+                <div class="admin-form-group">
+                    <label for="slug"><?php echo htmlspecialchars(t('lbl_slug')[0]); ?></label>
+                    <input type="text" id="slug" name="slug" class="mono" placeholder="<?php echo htmlspecialchars(t('ph_slug')[0]); ?>">
+                </div>
 
-        <button type="submit" class="btn-primary"><?php echo finsec_icon('check', 16); ?> <?php echo htmlspecialchars(t('btn_save_post')[0]); ?></button>
-    </form>
-</div>
+                <div class="admin-form-group">
+                    <label for="category"><?php echo htmlspecialchars(t('lbl_category')[0]); ?></label>
+                    <input type="text" id="category" name="category" placeholder="<?php echo htmlspecialchars(t('ph_category')[0]); ?>" list="category-list">
+                    <datalist id="category-list">
+                        <?php foreach ($categories as $cat): ?><option value="<?php echo htmlspecialchars($cat); ?>"><?php endforeach; ?>
+                    </datalist>
+                </div>
+
+                <div class="admin-form-group" style="margin-bottom:0;">
+                    <label for="tags"><?php echo htmlspecialchars(t('lbl_tags')[0]); ?></label>
+                    <input type="text" id="tags" name="tags" placeholder="<?php echo htmlspecialchars(t('ph_tags')[0]); ?>" list="tags-list">
+                    <datalist id="tags-list">
+                        <?php foreach ($usedTags as $tg): ?><option value="<?php echo htmlspecialchars($tg); ?>"><?php endforeach; ?>
+                    </datalist>
+                </div>
+            </div>
+        </aside>
+    </div>
+</form>
 <?php
-adminLayoutFooter();
+$editorJs = <<<'JS'
+    function insertCodeBlock() {
+        var ta = document.getElementById('content');
+        if (!ta) return;
+        var start = ta.selectionStart || 0;
+        var end = ta.selectionEnd || 0;
+        var selected = ta.value.slice(start, end);
+        var snippet = "[code]\n" + selected + (selected ? "\n" : "") + "[/code]";
+        if (typeof ta.setRangeText === 'function') {
+            ta.setRangeText(snippet, start, end, 'end');
+        } else {
+            ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(end);
+        }
+        ta.focus();
+    }
+    (function () {
+        var title = document.getElementById('title');
+        var slug = document.getElementById('slug');
+        var preview = document.getElementById('permalinkPreview');
+        function refresh() {
+            if (!preview) return;
+            var value = (slug && slug.value) ? slug.value : (title ? title.value : '');
+            value = value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+            preview.textContent = '/' + (value || 'slug-del-post');
+        }
+        if (title) title.addEventListener('input', refresh);
+        if (slug) slug.addEventListener('input', refresh);
+        refresh();
+    })();
+JS;
+adminLayoutFooter($editorJs);

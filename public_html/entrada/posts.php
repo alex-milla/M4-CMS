@@ -59,6 +59,8 @@ list($post_unpinned_msg, ) = t('post_unpinned_msg');
 list($post_pin_order_msg, ) = t('post_pin_order_msg');
 list($err_pin_limit, )     = t('err_pin_limit');
 list($confirm_unpin, )     = t('confirm_unpin');
+list($filter_all, )        = t('filter_all');
+list($bulk_selected, )     = t('bulk_selected');
 $lang = $_SESSION['lang'] ?? 'es';
 
 // Theme (FinSec claro/oscuro) — initTheme persiste en DB + sesión
@@ -148,14 +150,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['bulk_delete'])) {
     }
 }
 
-// Paginacion: 15 posts por pagina en admin
+// Filtro por estado (lista blanca) y paginación: 15 posts por página en admin
+$statusFilter = (string)($_GET['status'] ?? 'all');
+if (!in_array($statusFilter, ['all', 'published', 'draft', 'scheduled'], true)) $statusFilter = 'all';
 $perPage = 15;
 $currentPage = max(1, (int)($_GET['page'] ?? 1));
 $offset = ($currentPage - 1) * $perPage;
-$posts = getAllPostsPaginated($perPage, $offset);
-$totalPosts = countAllPosts();
+$posts = getAllPostsPaginatedFiltered($statusFilter, $perPage, $offset);
+$totalPosts = countAllPostsFiltered($statusFilter);
 $totalPages = max(1, (int)ceil($totalPosts / $perPage));
+$stateCounts = countPostsByState();
 $pinnedCount = countPinnedPosts();
+$filterUrl = function ($status, $page = null) {
+    $q = ['status' => $status];
+    if ($page !== null && $page > 1) $q['page'] = $page;
+    return '?' . http_build_query($q);
+};
 
 // Safe truncation (works without mbstring)
 $truncFunc = function_exists('mb_substr') ? 'mb_substr' : 'substr';
@@ -167,6 +177,24 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
     'active' => 'posts',
     'theme'  => $theme,
 ]); ?>
+            <div class="admin-toolbar">
+                <div class="admin-filters">
+                    <?php
+                    $filters = [
+                        'all'       => $filter_all,
+                        'published' => $lbl_published,
+                        'draft'     => $lbl_draft,
+                        'scheduled' => $lbl_scheduled,
+                    ];
+                    foreach ($filters as $fKey => $fLabel): ?>
+                        <a class="filter-tab<?php echo $statusFilter === $fKey ? ' active' : ''; ?>" href="<?php echo htmlspecialchars($filterUrl($fKey)); ?>">
+                            <?php echo htmlspecialchars($fLabel); ?>
+                            <span class="filter-count"><?php echo (int)($stateCounts[$fKey] ?? 0); ?></span>
+                        </a>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+
             <?php
             $toastType = 'success';
             $toastMsg = null;
@@ -198,86 +226,88 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
                     <table class="admin-table">
                         <thead>
                             <tr>
-                                <th><?php echo htmlspecialchars($tbl_col_select); ?></th>
-                                <th><?php echo htmlspecialchars($tbl_col_id); ?></th>
+                                <th class="col-check"><input type="checkbox" id="selectAllBox" onchange="toggleSelectAll(this.checked)" aria-label="<?php echo htmlspecialchars($tbl_col_select); ?>"></th>
                                 <th><?php echo htmlspecialchars($tbl_col_title); ?></th>
                                 <th><?php echo htmlspecialchars($tbl_col_status); ?></th>
-                                <th><?php echo htmlspecialchars($tbl_col_category); ?></th>
                                 <th><?php echo htmlspecialchars($tbl_col_date); ?></th>
-                                <th><?php echo htmlspecialchars($tbl_col_actions); ?></th>
+                                <th class="col-actions"><?php echo htmlspecialchars($tbl_col_actions); ?></th>
                             </tr>
                         </thead>
                         <tbody>
 <?php foreach ($posts as $post): ?>
+                            <?php
+                            $st = $post['status'] ?? 'published';
+                            $isScheduled = strcmp($post['created_at'], nowLocalString()) > 0;
+                            $stateKey = $st === 'draft' ? 'draft' : ($isScheduled ? 'scheduled' : 'published');
+                            $stateLabel = $st === 'draft' ? $lbl_draft : ($isScheduled ? $lbl_scheduled : $lbl_published);
+                            $pinOrder = (int)($post['pinned_order'] ?? 0);
+                            ?>
                             <tr>
-                                <td><input type="checkbox" name="selected_posts[]" value="<?php echo $post['id']; ?>" form="bulkForm" onchange="toggleBulkAction()"></td>
-                                <td class="mono">#<?php echo htmlspecialchars($post['id']); ?></td>
+                                <td class="col-check"><input type="checkbox" name="selected_posts[]" value="<?php echo (int)$post['id']; ?>" form="bulkForm" onchange="updateBulk()"></td>
                                 <td>
-                                    <?php if ((int)($post['pinned_order'] ?? 0) > 0): ?>
-                                    <span class="badge pinned" title="<?php echo htmlspecialchars($lbl_pinned); ?>"><?php echo finsec_icon('pin', 12); ?> <?php echo (int)$post['pinned_order']; ?></span>
-                                    <?php endif; ?>
-                                    <a href="../edit.php?id=<?php echo $post['id']; ?>"><?php echo htmlspecialchars($truncFunc($post['title'], 0, 50)); ?><?php echo $lenFunc($post['title']) > 50 ? '...' : ''; ?></a>
+                                    <div class="post-cell">
+                                        <div class="post-cell-title-row">
+                                            <?php if ($pinOrder > 0): ?>
+                                            <span class="pin-flag" title="<?php echo htmlspecialchars($pinned_badge); ?>"><?php echo finsec_icon('pin', 12); ?></span>
+                                            <?php endif; ?>
+                                            <a class="post-cell-title" href="../edit.php?id=<?php echo (int)$post['id']; ?>"><?php echo htmlspecialchars($truncFunc($post['title'], 0, 60)); ?><?php echo $lenFunc($post['title']) > 60 ? '…' : ''; ?></a>
+                                        </div>
+                                        <span class="post-cell-meta">
+                                            <?php if (!empty($post['slug'])): ?>/<?php echo htmlspecialchars($post['slug']); ?><?php endif; ?>
+                                            <?php if (!empty($post['category'])): ?><span class="dot-sep">·</span><?php echo htmlspecialchars($post['category']); ?><?php endif; ?>
+                                        </span>
+                                    </div>
                                 </td>
                                 <td>
-                                    <?php
-                                    $st = $post['status'] ?? 'published';
-                                    $isScheduled = strcmp($post['created_at'], nowLocalString()) > 0;
-                                    if ($st === 'draft') {
-                                        echo '<span class="badge draft">' . htmlspecialchars($lbl_draft) . '</span>';
-                                    } elseif ($isScheduled) {
-                                        echo '<span class="badge scheduled">' . htmlspecialchars($lbl_scheduled) . '</span>';
-                                    } else {
-                                        echo '<span class="badge published">' . htmlspecialchars($lbl_published) . '</span>';
-                                    }
-                                    ?>
+                                    <span class="status-pill <?php echo $stateKey; ?>"><span class="status-dot"></span><?php echo htmlspecialchars($stateLabel); ?></span>
                                 </td>
-                                <td><?php echo !empty($post['category']) ? htmlspecialchars($post['category']) : '<em style="color:var(--text-3);">' . htmlspecialchars($lbl_no_cat) . '</em>'; ?></td>
-                                <td class="mono"><?php echo htmlspecialchars($post['created_at']); ?></td>
-                                <td>
-                                    <?php $pinOrder = (int)($post['pinned_order'] ?? 0); ?>
-                                    <?php if ($pinOrder > 0): ?>
-                                        <?php if ($pinOrder > 1): ?>
-                                        <form method="POST" action="" style="display:inline;">
+                                <td class="mono post-date"><?php echo htmlspecialchars($post['created_at']); ?></td>
+                                <td class="col-actions">
+                                    <div class="row-actions">
+                                        <?php if ($pinOrder > 0): ?>
+                                            <?php if ($pinOrder > 1): ?>
+                                            <form method="POST" action="" class="inline-form">
+                                                <?php echo csrfField(); ?>
+                                                <input type="hidden" name="move_id" value="<?php echo (int)$post['id']; ?>">
+                                                <input type="hidden" name="dir" value="up">
+                                                <button type="submit" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_move_up); ?>" aria-label="<?php echo htmlspecialchars($btn_move_up); ?>"><?php echo finsec_icon('arrow-up', 14); ?></button>
+                                            </form>
+                                            <?php endif; ?>
+                                            <?php if ($pinOrder < $pinnedCount): ?>
+                                            <form method="POST" action="" class="inline-form">
+                                                <?php echo csrfField(); ?>
+                                                <input type="hidden" name="move_id" value="<?php echo (int)$post['id']; ?>">
+                                                <input type="hidden" name="dir" value="down">
+                                                <button type="submit" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_move_down); ?>" aria-label="<?php echo htmlspecialchars($btn_move_down); ?>"><?php echo finsec_icon('arrow-down', 14); ?></button>
+                                            </form>
+                                            <?php endif; ?>
+                                            <form method="POST" action="" class="inline-form" onsubmit="return confirm('<?php echo htmlspecialchars($confirm_unpin, ENT_QUOTES); ?>');">
+                                                <?php echo csrfField(); ?>
+                                                <input type="hidden" name="unpin_id" value="<?php echo (int)$post['id']; ?>">
+                                                <button type="submit" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_unpin); ?>" aria-label="<?php echo htmlspecialchars($btn_unpin); ?>"><?php echo finsec_icon('pin', 14); ?></button>
+                                            </form>
+                                        <?php else: ?>
+                                            <form method="POST" action="" class="inline-form">
+                                                <?php echo csrfField(); ?>
+                                                <input type="hidden" name="pin_id" value="<?php echo (int)$post['id']; ?>">
+                                                <button type="submit" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_pin); ?>" aria-label="<?php echo htmlspecialchars($btn_pin); ?>"><?php echo finsec_icon('pin', 14); ?></button>
+                                            </form>
+                                        <?php endif; ?>
+                                        <?php if ($st === 'draft'): ?>
+                                        <form method="POST" action="" class="inline-form">
                                             <?php echo csrfField(); ?>
-                                            <input type="hidden" name="move_id" value="<?php echo (int)$post['id']; ?>">
-                                            <input type="hidden" name="dir" value="up">
-                                            <button type="submit" class="action-btn" title="<?php echo htmlspecialchars($btn_move_up); ?>"><?php echo finsec_icon('arrow-up', 14); ?></button>
+                                            <input type="hidden" name="publish_id" value="<?php echo (int)$post['id']; ?>">
+                                            <button type="submit" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_publish); ?>" aria-label="<?php echo htmlspecialchars($btn_publish); ?>"><?php echo finsec_icon('eye', 14); ?></button>
                                         </form>
                                         <?php endif; ?>
-                                        <?php if ($pinOrder < $pinnedCount): ?>
-                                        <form method="POST" action="" style="display:inline;">
+                                        <a href="<?php echo htmlspecialchars(postUrl($post['slug'] ?? $post['id'])); ?>" target="_blank" rel="noopener noreferrer" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_view); ?>" aria-label="<?php echo htmlspecialchars($btn_view); ?>"><?php echo finsec_icon('external-link', 14); ?></a>
+                                        <a href="../edit.php?id=<?php echo (int)$post['id']; ?>" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_edit); ?>" aria-label="<?php echo htmlspecialchars($btn_edit); ?>"><?php echo finsec_icon('pencil', 14); ?></a>
+                                        <form method="POST" action="" class="inline-form" onsubmit="return confirm('<?php echo htmlspecialchars($confirm_delete, ENT_QUOTES); ?>');">
                                             <?php echo csrfField(); ?>
-                                            <input type="hidden" name="move_id" value="<?php echo (int)$post['id']; ?>">
-                                            <input type="hidden" name="dir" value="down">
-                                            <button type="submit" class="action-btn" title="<?php echo htmlspecialchars($btn_move_down); ?>"><?php echo finsec_icon('arrow-down', 14); ?></button>
+                                            <input type="hidden" name="delete_id" value="<?php echo (int)$post['id']; ?>">
+                                            <button type="submit" class="action-btn icon-only delete" title="<?php echo htmlspecialchars($btn_delete); ?>" aria-label="<?php echo htmlspecialchars($btn_delete); ?>"><?php echo finsec_icon('trash', 14); ?></button>
                                         </form>
-                                        <?php endif; ?>
-                                        <form method="POST" action="" style="display:inline;" onsubmit="return confirm('<?php echo htmlspecialchars($confirm_unpin, ENT_QUOTES); ?>');">
-                                            <?php echo csrfField(); ?>
-                                            <input type="hidden" name="unpin_id" value="<?php echo (int)$post['id']; ?>">
-                                            <button type="submit" class="action-btn"><?php echo finsec_icon('pin', 14); ?> <?php echo htmlspecialchars($btn_unpin); ?></button>
-                                        </form>
-                                    <?php else: ?>
-                                        <form method="POST" action="" style="display:inline;">
-                                            <?php echo csrfField(); ?>
-                                            <input type="hidden" name="pin_id" value="<?php echo (int)$post['id']; ?>">
-                                            <button type="submit" class="action-btn"><?php echo finsec_icon('pin', 14); ?> <?php echo htmlspecialchars($btn_pin); ?></button>
-                                        </form>
-                                    <?php endif; ?>
-                                    <?php if (($post['status'] ?? 'published') === 'draft'): ?>
-                                    <form method="POST" action="" style="display:inline;">
-                                        <?php echo csrfField(); ?>
-                                        <input type="hidden" name="publish_id" value="<?php echo (int)$post['id']; ?>">
-                                        <button type="submit" class="action-btn"><?php echo finsec_icon('eye', 14); ?> <?php echo htmlspecialchars($btn_publish); ?></button>
-                                    </form>
-                                    <?php endif; ?>
-                                    <a href="<?php echo htmlspecialchars(postUrl($post['slug'] ?? $post['id'])); ?>" target="_blank" rel="noopener noreferrer" class="action-btn" title="<?php echo htmlspecialchars($btn_view); ?>"><?php echo finsec_icon('external-link', 14); ?> <?php echo htmlspecialchars($btn_view); ?></a>
-                                    <a href="../edit.php?id=<?php echo $post['id']; ?>" class="action-btn"><?php echo finsec_icon('pencil', 14); ?> <?php echo htmlspecialchars($btn_edit); ?></a>
-                                    <form method="POST" action="" style="display:inline;" onsubmit="return confirm('<?php echo htmlspecialchars($confirm_delete, ENT_QUOTES); ?>');">
-                                        <?php echo csrfField(); ?>
-                                        <input type="hidden" name="delete_id" value="<?php echo (int)$post['id']; ?>">
-                                        <button type="submit" class="action-btn delete"><?php echo finsec_icon('trash', 14); ?> <?php echo htmlspecialchars($btn_delete); ?></button>
-                                    </form>
+                                    </div>
                                 </td>
                             </tr>
 <?php endforeach; ?>
@@ -288,9 +318,9 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
             <form method="POST" action="" id="bulkForm">
                 <?php echo csrfField(); ?>
                 <input type="hidden" name="bulk_delete" value="1">
-                <div class="admin-bulk-actions">
-                    <button type="button" id="selectAllBtn" onclick="toggleSelectAll()"><?php echo htmlspecialchars($lbl_select_all); ?></button>
-                    <button type="submit" id="bulkDeleteBtn" class="btn-danger" disabled onclick="return confirm('<?php echo htmlspecialchars($confirm_bulk, ENT_QUOTES); ?>');"><?php echo htmlspecialchars($btn_delete_sel); ?></button>
+                <div class="admin-bulk-actions is-hidden" id="bulkBar">
+                    <span class="bulk-info"><strong id="bulkCount">0</strong> <?php echo htmlspecialchars($bulk_selected); ?></span>
+                    <button type="submit" id="bulkDeleteBtn" class="btn-danger" disabled onclick="return confirm('<?php echo htmlspecialchars($confirm_bulk, ENT_QUOTES); ?>');"><?php echo finsec_icon('trash', 14); ?> <?php echo htmlspecialchars($btn_delete_sel); ?></button>
                 </div>
             </form>
             <?php else: ?>
@@ -298,6 +328,7 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
                 <div class="admin-empty">
                     <?php echo finsec_icon('posts', 32); ?>
                     <p><?php echo htmlspecialchars($no_posts_msg); ?></p>
+                    <a class="btn-primary admin-empty-cta" href="new-post.php"><?php echo finsec_icon('pen', 15); ?> <?php echo htmlspecialchars($btn_new_post); ?></a>
                 </div>
             </div>
             <?php endif; ?>
@@ -305,35 +336,37 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
             <?php if ($totalPages > 1): ?>
             <div class="admin-pagination">
                 <?php if ($currentPage > 1): ?>
-                    <a href="?page=<?php echo $currentPage - 1; ?>"><?php echo finsec_icon('chevron-left', 14); ?> <?php echo t('btn_prev')[0]; ?></a>
+                    <a href="<?php echo htmlspecialchars($filterUrl($statusFilter, $currentPage - 1)); ?>"><?php echo finsec_icon('chevron-left', 14); ?> <?php echo t('btn_prev')[0]; ?></a>
                 <?php endif; ?>
                 <span><?php echo t('lbl_page')[0]; ?> <?php echo $currentPage; ?> <?php echo t('lbl_of')[0]; ?> <?php echo $totalPages; ?></span>
                 <?php if ($currentPage < $totalPages): ?>
-                    <a href="?page=<?php echo $currentPage + 1; ?>"><?php echo t('btn_next')[0]; ?> <?php echo finsec_icon('chevron-right', 14); ?></a>
+                    <a href="<?php echo htmlspecialchars($filterUrl($statusFilter, $currentPage + 1)); ?>"><?php echo t('btn_next')[0]; ?> <?php echo finsec_icon('chevron-right', 14); ?></a>
                 <?php endif; ?>
             </div>
             <?php endif; ?>
 <?php
 $postListJs = <<<'JS'
-    function toggleBulkAction() {
+    function updateBulk() {
         var checkboxes = document.querySelectorAll('input[name="selected_posts[]"]');
+        var count = 0;
+        for (var i = 0; i < checkboxes.length; i++) {
+            if (checkboxes[i].checked) count++;
+        }
+        var bar = document.getElementById('bulkBar');
+        if (bar) bar.classList.toggle('is-hidden', count === 0);
+        var counter = document.getElementById('bulkCount');
+        if (counter) counter.textContent = count;
         var btn = document.getElementById('bulkDeleteBtn');
-        var hasChecked = false;
-        for (var i = 0; i < checkboxes.length; i++) {
-            if (checkboxes[i].checked) { hasChecked = true; break; }
-        }
-        btn.disabled = !hasChecked;
+        if (btn) btn.disabled = count === 0;
+        var all = document.getElementById('selectAllBox');
+        if (all) all.checked = checkboxes.length > 0 && count === checkboxes.length;
     }
-    function toggleSelectAll() {
+    function toggleSelectAll(checked) {
         var checkboxes = document.querySelectorAll('input[name="selected_posts[]"]');
-        var allChecked = true;
         for (var i = 0; i < checkboxes.length; i++) {
-            if (!checkboxes[i].checked) { allChecked = false; break; }
+            checkboxes[i].checked = checked;
         }
-        for (var i = 0; i < checkboxes.length; i++) {
-            checkboxes[i].checked = !allChecked;
-        }
-        toggleBulkAction();
+        updateBulk();
     }
 JS;
 adminLayoutFooter($postListJs);

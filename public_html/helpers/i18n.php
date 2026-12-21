@@ -208,6 +208,14 @@ function t($key) {
         'admin_stats_scheduled' => ['en' => 'Scheduled', 'es' => 'Programados'],
         'admin_quick_actions' => ['en' => 'Quick Actions', 'es' => 'Acciones rápidas'],
 
+        // --- Navegación y editor del panel ---
+        'admin_content_section' => ['en' => 'Content', 'es' => 'Contenido'],
+        'filter_all' => ['en' => 'All', 'es' => 'Todos'],
+        'bulk_selected' => ['en' => 'selected', 'es' => 'seleccionadas'],
+        'editor_publish_box' => ['en' => 'Publish', 'es' => 'Publicar'],
+        'editor_organize_box' => ['en' => 'Organize', 'es' => 'Organizar'],
+        'editor_insert_code' => ['en' => 'Insert code block', 'es' => 'Insertar bloque de código'],
+
         // --- Sistema de actualizaciones ---
         'nav_update' => ['en' => 'Updates', 'es' => 'Actualizaciones'],
         'admin_system_section' => ['en' => 'System', 'es' => 'Sistema'],

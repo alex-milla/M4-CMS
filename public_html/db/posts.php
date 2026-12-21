@@ -439,3 +439,41 @@ function getUsedCategories() {
     $stmt = $db->query("SELECT DISTINCT category FROM posts WHERE category IS NOT NULL AND category != '' ORDER BY category ASC");
     return $stmt->fetchAll(PDO::FETCH_COLUMN);
 }
+
+// ===== FILTROS DEL LISTADO (panel) =====
+
+// Condición SQL del filtro de estado (lista blanca, nunca datos del usuario).
+function postsFilterWhere($status) {
+    switch ($status) {
+        case 'draft':     return "status = 'draft'";
+        case 'scheduled': return "status = 'published' AND created_at > datetime('now','localtime')";
+        case 'published': return "status = 'published' AND created_at <= datetime('now','localtime')";
+        default:          return '1 = 1';
+    }
+}
+
+// Publicaciones paginadas por estado (all|published|draft|scheduled).
+function getAllPostsPaginatedFiltered($status, $limit, $offset) {
+    global $db;
+    $where = postsFilterWhere($status);
+    $stmt = $db->prepare("SELECT * FROM posts WHERE $where ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?");
+    $stmt->execute([(int)$limit, (int)$offset]);
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+// Número de publicaciones para un estado.
+function countAllPostsFiltered($status) {
+    global $db;
+    $where = postsFilterWhere($status);
+    return (int)$db->query("SELECT COUNT(*) FROM posts WHERE $where")->fetchColumn();
+}
+
+// Conteos de todos los filtros del listado.
+function countPostsByState() {
+    return [
+        'all'       => countAllPostsFiltered('all'),
+        'published' => countAllPostsFiltered('published'),
+        'draft'     => countAllPostsFiltered('draft'),
+        'scheduled' => countAllPostsFiltered('scheduled'),
+    ];
+}

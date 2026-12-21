@@ -30,6 +30,12 @@ $loggedIn = isset($_SESSION['admin_logged_in']) && $_SESSION['admin_logged_in'] 
 $userName = $_SESSION['admin_user'] ?? '';
 $class = 'theme-' . htmlspecialchars($theme);
 
+// Sin sesión se va directo al formulario de acceso (sin pantalla intermedia).
+if (!$loggedIn) {
+    header('Location: login.php');
+    exit;
+}
+
 // Estadisticas para el dashboard (solo si esta logueado)
 $stats = [
     'total' => 0,

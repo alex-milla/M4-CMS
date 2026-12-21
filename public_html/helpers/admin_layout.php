@@ -21,7 +21,8 @@ function adminLayoutHead(array $opts = []) {
     $active       = (string)($opts['active'] ?? '');
     $theme        = (string)($opts['theme'] ?? 'finsec');
     $themeToggle  = ($theme === 'finsec-dark') ? 'finsec' : 'finsec-dark';
-    $user         = $opts['user'] ?? null;
+    $user         = (string)($opts['user'] ?? ($_SESSION['admin_user'] ?? 'admin'));
+    if ($user === '') $user = 'admin';
     $showSiteLink = $opts['show_site_link'] ?? true;
     $logoutUrl    = (string)($opts['logout_url'] ?? 'logout.php');
     $logoutConfirm = (bool)($opts['logout_confirm'] ?? false);
@@ -36,6 +37,7 @@ function adminLayoutHead(array $opts = []) {
     list($btn_new_post, )  = t('btn_new_post');
     list($nav_update, )    = t('nav_update');
     list($sys_section, )   = t('admin_system_section');
+    list($content_section, ) = t('admin_content_section');
     list($nav_site, )      = t('nav_go_to_site');
     list($nav_logout, )    = t('nav_logout');
     list($_lbl_lang, )     = t('lbl_lang');
@@ -61,13 +63,11 @@ function adminLayoutHead(array $opts = []) {
             <span><?php echo htmlspecialchars($blogName); ?></span>
         </a>
         <nav>
-            <div class="admin-nav-section"><?php echo htmlspecialchars($nav_dashboard); ?></div>
+            <div class="admin-nav-section"><?php echo htmlspecialchars($content_section); ?></div>
             <a href="index.php"<?php echo $act('index'); ?>>
                 <?php echo finsec_icon('layout', 18); ?>
                 <span><?php echo htmlspecialchars($nav_dashboard); ?></span>
             </a>
-
-            <div class="admin-nav-section"><?php echo htmlspecialchars($manage_posts); ?></div>
             <a href="posts.php"<?php echo $act('posts'); ?>>
                 <?php echo finsec_icon('posts', 18); ?>
                 <span><?php echo htmlspecialchars($manage_posts); ?></span>
@@ -81,32 +81,37 @@ function adminLayoutHead(array $opts = []) {
                 <span><?php echo htmlspecialchars($nav_widgets); ?></span>
             </a>
 
-            <div class="admin-nav-section"><?php echo htmlspecialchars($nav_settings); ?></div>
-            <a href="settings.php"<?php echo $act('settings'); ?>>
-                <?php echo finsec_icon('settings', 18); ?>
-                <span><?php echo htmlspecialchars($nav_settings); ?></span>
+            <div class="admin-nav-section"><?php echo htmlspecialchars($sys_section); ?></div>
+            <a href="stats.php"<?php echo $act('stats'); ?>>
+                <?php echo finsec_icon('chart', 18); ?>
+                <span><?php echo htmlspecialchars($nav_stats); ?></span>
             </a>
             <a href="logs.php"<?php echo $act('logs'); ?>>
                 <?php echo finsec_icon('history', 18); ?>
                 <span><?php echo htmlspecialchars($nav_logs); ?></span>
             </a>
-            <a href="stats.php"<?php echo $act('stats'); ?>>
-                <?php echo finsec_icon('chart', 18); ?>
-                <span><?php echo htmlspecialchars($nav_stats); ?></span>
+            <a href="settings.php"<?php echo $act('settings'); ?>>
+                <?php echo finsec_icon('settings', 18); ?>
+                <span><?php echo htmlspecialchars($nav_settings); ?></span>
             </a>
-
-            <div class="admin-nav-section"><?php echo htmlspecialchars($sys_section); ?></div>
             <a href="update.php"<?php echo $act('update'); ?>>
                 <?php echo finsec_icon('download', 18); ?>
                 <span><?php echo htmlspecialchars($nav_update); ?></span>
             </a>
-
-            <div class="admin-nav-section">&nbsp;</div>
-            <a href="<?php echo htmlspecialchars($logoutUrl); ?>" class="nav-danger"<?php if ($logoutConfirm): ?> onclick="return confirm('<?php echo htmlspecialchars($nav_logout, ENT_QUOTES); ?>?');"<?php endif; ?>>
-                <?php echo finsec_icon('logout', 18); ?>
-                <span><?php echo htmlspecialchars($nav_logout); ?></span>
-            </a>
         </nav>
+
+        <div class="admin-sidebar-footer">
+            <div class="admin-user">
+                <span class="user-avatar"><?php echo htmlspecialchars(strtoupper(substr($user, 0, 1))); ?></span>
+                <span class="user-meta">
+                    <strong><?php echo htmlspecialchars($user); ?></strong>
+                    <span>admin</span>
+                </span>
+            </div>
+            <a href="<?php echo htmlspecialchars($logoutUrl); ?>" class="admin-logout" title="<?php echo htmlspecialchars($nav_logout); ?>"<?php if ($logoutConfirm): ?> onclick="return confirm('<?php echo htmlspecialchars($nav_logout, ENT_QUOTES); ?>?');"<?php endif; ?>>
+                <?php echo finsec_icon('logout', 18); ?>
+            </a>
+        </div>
     </aside>
 
     <!-- Overlay para mobile -->
@@ -116,8 +121,24 @@ function adminLayoutHead(array $opts = []) {
     <header class="admin-header">
         <div class="admin-header-left">
             <button class="admin-menu-toggle" onclick="toggleSidebar()" aria-label="Menu"><?php echo finsec_icon('menu', 20); ?></button>
+            <div class="admin-header-titles">
+                <span class="admin-breadcrumb">
+                    <?php if ($active === 'index'): ?>
+                        <?php echo htmlspecialchars($nav_dashboard); ?>
+                    <?php else: ?>
+                        <a href="index.php"><?php echo htmlspecialchars($nav_dashboard); ?></a>
+                        <span aria-hidden="true">/</span>
+                        <?php echo htmlspecialchars($title); ?>
+                    <?php endif; ?>
+                </span>
+                <h1><?php echo htmlspecialchars($h1); ?></h1>
+            </div>
         </div>
         <div class="admin-header-right">
+            <a href="new-post.php" class="btn-primary admin-header-cta">
+                <?php echo finsec_icon('pen', 15); ?>
+                <span><?php echo htmlspecialchars($btn_new_post); ?></span>
+            </a>
             <?php if ($showSiteLink): ?>
             <a href="../index.php" class="icon-btn" title="<?php echo htmlspecialchars($nav_site); ?>"><?php echo finsec_icon('globe', 18); ?></a>
             <?php endif; ?>
@@ -135,21 +156,12 @@ function adminLayoutHead(array $opts = []) {
                     <?php echo finsec_icon($theme === 'finsec-dark' ? 'sun' : 'moon', 18); ?>
                 </button>
             </form>
-            <?php if ($user !== null): ?>
-            <span class="user-chip">
-                <span class="user-name"><?php echo htmlspecialchars((string)$user); ?></span>
-                <span class="role-chip">admin</span>
-            </span>
-            <?php endif; ?>
         </div>
     </header>
 
     <!-- Main -->
     <main class="admin-main">
         <div class="admin-container">
-            <?php if ($h1 !== ''): ?>
-            <h1 class="admin-page-title"><?php echo htmlspecialchars($h1); ?></h1>
-            <?php endif; ?>
     <?php
 }
 

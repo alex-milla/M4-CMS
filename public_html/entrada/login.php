@@ -3,6 +3,12 @@ ob_start();
 include_once __DIR__ . '/../helpers/session.php';
 m4_session_start();
 
+// Ya autenticado: el formulario de acceso no aporta nada.
+if (isset($_SESSION['admin_logged_in']) && $_SESSION['admin_logged_in'] === true) {
+    header('Location: index.php');
+    exit;
+}
+
 // --- i18n setup (login needs translations for UI) ---
 include_once '../helpers/i18n.php';
 include_once '../helpers/theme.php';
