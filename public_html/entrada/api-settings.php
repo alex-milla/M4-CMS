@@ -1,7 +1,7 @@
 <?php
-// API de publicación remota: estado y gestión de credenciales.
-// Solo con sesión de admin + CSRF. Nunca guarda ni muestra secretos ya usados:
-// la clave y el secreto recién generados se enseñan una única vez.
+// API de publicación remota: estado y gestión del inventario de claves.
+// Solo con sesión de admin + CSRF. Los secretos se guardan cifrados y la
+// clave completa se muestra una única vez, al crearla.
 ob_start();
 include_once __DIR__ . '/../helpers/auth.php';
 m4_session_start();
@@ -30,33 +30,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     $action = (string)($_POST['api_action'] ?? '');
 
-    if ($action === 'generate' || $action === 'rotate') {
-        $key = m4_api_generate_key();
-        $secret = m4_api_generate_secret();
-        $generated = ['key' => $key, 'secret' => $secret];
-        if (m4_api_env_write([
-            'M4_API_KEY_HASH' => hash('sha256', $key),
-            'M4_API_SIGNING_SECRET' => $secret,
-        ])) {
-            logAdminEvent($action === 'rotate' ? 'api_credentials_rotated' : 'api_credentials_generated', 'ok');
-            $message = t('api_saved_ok')[0];
+    if ($action === 'create') {
+        $created = m4_api_key_create((string)($_POST['api_label'] ?? ''));
+        if ($created !== null) {
+            $generated = $created;
+            logAdminEvent('api_key_created', $created['label']);
+            $message = t('api_key_created_ok')[0];
         } else {
-            $error = t('api_write_error')[0];
+            $error = t('api_key_create_error')[0];
         }
     } elseif ($action === 'revoke') {
-        if (m4_api_env_write(['M4_API_KEY_HASH' => null, 'M4_API_SIGNING_SECRET' => null])) {
-            logAdminEvent('api_credentials_revoked', 'ok');
-            $message = t('api_revoked_ok')[0];
+        if (m4_api_key_revoke((int)($_POST['key_id'] ?? 0))) {
+            logAdminEvent('api_key_revoked', 'id=' . (int)($_POST['key_id'] ?? 0));
+            $message = t('api_key_revoked_ok')[0];
         } else {
-            $error = t('api_write_error')[0];
+            $error = t('err_generic')[0];
+        }
+    } elseif ($action === 'delete') {
+        if (m4_api_key_delete((int)($_POST['key_id'] ?? 0))) {
+            logAdminEvent('api_key_deleted', 'id=' . (int)($_POST['key_id'] ?? 0));
+            $message = t('api_key_deleted_ok')[0];
+        } else {
+            $error = t('err_generic')[0];
+        }
+    } elseif ($action === 'remove_legacy') {
+        if (m4_api_legacy_remove()) {
+            logAdminEvent('api_legacy_removed', 'ok');
+            $message = t('api_legacy_removed_ok')[0];
+        } else {
+            $error = t('api_legacy_remove_error')[0];
         }
     }
 }
 
+$keys = m4_api_keys(true);
+$legacy = m4_api_legacy_configured();
 $configured = m4_api_configured();
+$activeCount = m4_api_key_count_active();
+$masterReady = m4_api_master_key(false) !== '';
 $envPath = m4_api_env_path();
 $envWritable = is_file($envPath) ? is_writable($envPath) : is_writable(dirname($envPath));
-$lastUse = m4_api_last_use();
 $baseUrl = siteBaseUrl() . '/api/v1';
 
 adminLayoutHead([
@@ -94,13 +107,6 @@ adminLayoutHead([
         <code id="apiSecretValue"><?php echo htmlspecialchars($generated['secret']); ?></code>
         <button type="button" class="action-btn" onclick="copyApiValue('apiSecretValue')"><?php echo finsec_icon('posts', 14); ?> <?php echo htmlspecialchars(t('btn_copy')[0]); ?></button>
     </div>
-
-    <?php if ($error !== null): ?>
-    <p class="api-secret-help"><?php echo htmlspecialchars(t('api_manual_hint')[0]); ?></p>
-    <pre class="api-doc">M4_API_KEY_HASH=<?php echo htmlspecialchars(hash('sha256', $generated['key'])); ?>
-
-M4_API_SIGNING_SECRET=<?php echo htmlspecialchars($generated['secret']); ?></pre>
-    <?php endif; ?>
 </div>
 <?php endif; ?>
 
@@ -123,11 +129,17 @@ M4_API_SIGNING_SECRET=<?php echo htmlspecialchars($generated['secret']); ?></pre
             <span class="sys-value mono"><?php echo htmlspecialchars($baseUrl); ?></span>
         </div>
         <div class="sys-row">
-            <span class="sys-label"><?php echo htmlspecialchars(t('api_last_use')[0]); ?></span>
+            <span class="sys-label"><?php echo htmlspecialchars(t('api_active_count')[0]); ?></span>
+            <span class="sys-value"><?php echo (int)$activeCount; ?></span>
+        </div>
+        <div class="sys-row">
+            <span class="sys-label"><?php echo htmlspecialchars(t('api_master_label')[0]); ?></span>
             <span class="sys-value">
-                <?php echo $lastUse
-                    ? htmlspecialchars((string)$lastUse['created_at'] . ' · ' . (string)$lastUse['event'])
-                    : htmlspecialchars(t('api_never_used')[0]); ?>
+                <?php
+                if ($masterReady) echo htmlspecialchars(t('api_master_ready')[0]);
+                elseif ($envWritable) echo htmlspecialchars(t('api_master_pending')[0]);
+                else echo htmlspecialchars(t('api_master_error')[0]);
+                ?>
             </span>
         </div>
         <div class="sys-row">
@@ -137,24 +149,90 @@ M4_API_SIGNING_SECRET=<?php echo htmlspecialchars($generated['secret']); ?></pre
     </div>
 
     <p class="help-text" style="margin-top:12px;"><?php echo htmlspecialchars(t('api_status_help')[0]); ?></p>
+</div>
 
-    <form method="POST" action="" class="api-actions">
+<div class="admin-card">
+    <h3><?php echo finsec_icon('code', 16); ?> <?php echo htmlspecialchars(t('api_keys_title')[0]); ?></h3>
+    <p class="help-text" style="margin-bottom:12px;"><?php echo htmlspecialchars(t('api_secrets_note')[0]); ?></p>
+
+    <form method="POST" action="" class="api-create-form">
         <?php echo csrfField(); ?>
-        <?php if ($configured): ?>
-            <button type="submit" name="api_action" value="rotate" class="btn"
-                onclick="return confirm('<?php echo htmlspecialchars(t('api_confirm_rotate')[0], ENT_QUOTES); ?>');">
-                <?php echo finsec_icon('refresh', 15); ?> <?php echo htmlspecialchars(t('api_rotate')[0]); ?>
+        <div class="api-create-row">
+            <input type="text" id="api_label" name="api_label" maxlength="80" placeholder="<?php echo htmlspecialchars(t('api_label_ph')[0]); ?>">
+            <button type="submit" name="api_action" value="create" class="btn-primary">
+                <?php echo finsec_icon('plus', 15); ?> <?php echo htmlspecialchars(t('api_create_btn')[0]); ?>
             </button>
-            <button type="submit" name="api_action" value="revoke" class="btn-danger"
-                onclick="return confirm('<?php echo htmlspecialchars(t('api_confirm_revoke')[0], ENT_QUOTES); ?>');">
-                <?php echo finsec_icon('ban', 15); ?> <?php echo htmlspecialchars(t('api_revoke')[0]); ?>
-            </button>
-        <?php else: ?>
-            <button type="submit" name="api_action" value="generate" class="btn-primary">
-                <?php echo finsec_icon('plus', 15); ?> <?php echo htmlspecialchars(t('api_generate')[0]); ?>
-            </button>
-        <?php endif; ?>
+        </div>
     </form>
+
+    <?php if (empty($keys) && !$legacy): ?>
+        <p class="help-text" style="margin-top:16px;"><?php echo htmlspecialchars(t('api_no_keys')[0]); ?></p>
+    <?php else: ?>
+    <div class="admin-table-container" style="margin-top:16px;">
+        <table class="admin-table">
+            <thead>
+                <tr>
+                    <th><?php echo htmlspecialchars(t('api_label')[0]); ?></th>
+                    <th><?php echo htmlspecialchars(t('api_col_key')[0]); ?></th>
+                    <th><?php echo htmlspecialchars(t('api_col_created')[0]); ?></th>
+                    <th><?php echo htmlspecialchars(t('api_col_last_used')[0]); ?></th>
+                    <th><?php echo htmlspecialchars(t('api_col_state')[0]); ?></th>
+                    <th class="col-actions"><?php echo htmlspecialchars(t('tbl_col_actions')[0]); ?></th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if ($legacy): ?>
+                <tr>
+                    <td><strong><?php echo htmlspecialchars(t('api_legacy_label')[0]); ?></strong></td>
+                    <td class="mono">m4_live_… <span class="api-muted">(<?php echo htmlspecialchars(substr((string)m4_api_env('M4_API_KEY_HASH', ''), 0, 8)); ?>)</span></td>
+                    <td class="mono">—</td>
+                    <td class="mono">—</td>
+                    <td><span class="badge published"><?php echo htmlspecialchars(t('api_state_legacy')[0]); ?></span></td>
+                    <td>
+                        <form method="POST" action="" class="inline-form" onsubmit="return confirm('<?php echo htmlspecialchars(t('api_confirm_remove_legacy')[0], ENT_QUOTES); ?>');">
+                            <?php echo csrfField(); ?>
+                            <input type="hidden" name="api_action" value="remove_legacy">
+                            <button type="submit" class="action-btn delete"><?php echo finsec_icon('trash', 14); ?> <?php echo htmlspecialchars(t('api_delete_btn')[0]); ?></button>
+                        </form>
+                    </td>
+                </tr>
+                <?php endif; ?>
+                <?php foreach ($keys as $k): $revoked = !empty($k['revoked_at']); ?>
+                <tr<?php echo $revoked ? ' class="api-key-revoked"' : ''; ?>>
+                    <td><strong><?php echo htmlspecialchars((string)$k['label']); ?></strong></td>
+                    <td class="mono"><?php echo htmlspecialchars((string)$k['key_prefix']); ?></td>
+                    <td class="mono"><?php echo htmlspecialchars((string)$k['created_at']); ?></td>
+                    <td class="mono"><?php echo !empty($k['last_used_at']) ? htmlspecialchars((string)$k['last_used_at']) : htmlspecialchars(t('api_never_used_key')[0]); ?></td>
+                    <td>
+                        <?php if ($revoked): ?>
+                            <span class="badge draft"><?php echo htmlspecialchars(t('api_state_revoked')[0]); ?></span>
+                        <?php else: ?>
+                            <span class="badge published"><?php echo htmlspecialchars(t('api_state_active')[0]); ?></span>
+                        <?php endif; ?>
+                    </td>
+                    <td>
+                        <?php if ($revoked): ?>
+                        <form method="POST" action="" class="inline-form" onsubmit="return confirm('<?php echo htmlspecialchars(t('api_confirm_delete_key')[0], ENT_QUOTES); ?>');">
+                            <?php echo csrfField(); ?>
+                            <input type="hidden" name="api_action" value="delete">
+                            <input type="hidden" name="key_id" value="<?php echo (int)$k['id']; ?>">
+                            <button type="submit" class="action-btn delete"><?php echo finsec_icon('trash', 14); ?> <?php echo htmlspecialchars(t('api_delete_btn')[0]); ?></button>
+                        </form>
+                        <?php else: ?>
+                        <form method="POST" action="" class="inline-form" onsubmit="return confirm('<?php echo htmlspecialchars(t('api_confirm_revoke_key')[0], ENT_QUOTES); ?>');">
+                            <?php echo csrfField(); ?>
+                            <input type="hidden" name="api_action" value="revoke">
+                            <input type="hidden" name="key_id" value="<?php echo (int)$k['id']; ?>">
+                            <button type="submit" class="action-btn delete"><?php echo finsec_icon('ban', 14); ?> <?php echo htmlspecialchars(t('api_revoke_btn')[0]); ?></button>
+                        </form>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <?php endif; ?>
 </div>
 
 <div class="admin-card">

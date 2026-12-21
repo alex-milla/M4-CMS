@@ -81,14 +81,15 @@ The CMS exposes a server-to-server REST API so any external client (a script, a 
 - `metadata` is an opaque JSON object stored as-is and never shown publicly.
 - Publishing does not record analytics page views.
 
-Credentials live in the server `.env` (blocked by `.htaccess`, never in the repository or the database):
+Credentials are managed from the admin panel (**System → API**): you can create several labelled keys, see their masked value and last use, and revoke or delete them individually. Full keys are shown only once, and signing secrets are stored encrypted.
+
+The server `.env` (blocked by `.htaccess`, never in the repository) only keeps the master key used to encrypt the secrets:
 
 ```ini
-M4_API_KEY_HASH=<sha256 hex of the full key>
-M4_API_SIGNING_SECRET=<random secret, at least 32 bytes>
+M4_API_MASTER_KEY=<64 hex chars, generated automatically on first use>
 ```
 
-Without those variables the API answers `503 api_not_configured`. To revoke or rotate the key, change the values in `.env`. Apache forwards the `Authorization` header to PHP via `.htaccess`; on Nginx add `fastcgi_param HTTP_AUTHORIZATION $http_authorization;`.
+A legacy single credential (`M4_API_KEY_HASH` + `M4_API_SIGNING_SECRET`) is still accepted and can be removed from the same page. Without any active key the API answers `503 api_not_configured`. Apache forwards the `Authorization` header to PHP via `.htaccess`; on Nginx add `fastcgi_param HTTP_AUTHORIZATION $http_authorization;`.
 
 ## Project structure
 

@@ -47,10 +47,142 @@ function m4_api_env_path() {
     return dirname(__DIR__) . '/.env';
 }
 
-// ¿Están configuradas las credenciales de la API?
+// ¿Hay alguna credencial de la API utilizable (inventario o heredada)?
 function m4_api_configured() {
+    return m4_api_key_count_active() > 0 || m4_api_legacy_configured();
+}
+
+// ¿Sigue habiendo una pareja clave/secreto antigua en el .env?
+function m4_api_legacy_configured() {
     return (string)m4_api_env('M4_API_KEY_HASH', '') !== ''
         && (string)m4_api_env('M4_API_SIGNING_SECRET', '') !== '';
+}
+
+// Elimina la pareja heredada del .env.
+function m4_api_legacy_remove() {
+    return m4_api_env_write(['M4_API_KEY_HASH' => null, 'M4_API_SIGNING_SECRET' => null]);
+}
+
+// Clave maestra (32 bytes) para cifrar los secretos de firma. Se guarda en
+// .env como 64 caracteres hex. Con $create=true se genera si no existe.
+function m4_api_master_key($create = false) {
+    $key = (string)m4_api_env('M4_API_MASTER_KEY', '');
+    if ($key === '' && $create) {
+        $key = bin2hex(random_bytes(32));
+        if (!m4_api_env_write(['M4_API_MASTER_KEY' => $key])) return '';
+    }
+    if (!preg_match('/^[0-9a-f]{64}$/i', $key)) return '';
+    return hex2bin($key);
+}
+
+// Cifra el secreto de firma con AES-256-GCM (formato v1:iv:tag:cipher en base64).
+function m4_api_encrypt_secret($secret, $masterKey = null) {
+    if (!function_exists('openssl_encrypt')) return null;
+    $masterKey = $masterKey !== null ? $masterKey : m4_api_master_key(false);
+    if (!is_string($masterKey) || strlen($masterKey) !== 32) return null;
+    $iv = random_bytes(12);
+    $tag = '';
+    $cipher = openssl_encrypt((string)$secret, 'aes-256-gcm', $masterKey, OPENSSL_RAW_DATA, $iv, $tag);
+    if ($cipher === false) return null;
+    return 'v1:' . base64_encode($iv) . ':' . base64_encode($tag) . ':' . base64_encode($cipher);
+}
+
+// Descifra un secreto guardado. Devuelve null si no se puede.
+function m4_api_decrypt_secret($encrypted, $masterKey = null) {
+    if (!function_exists('openssl_decrypt')) return null;
+    $masterKey = $masterKey !== null ? $masterKey : m4_api_master_key(false);
+    if (!is_string($masterKey) || strlen($masterKey) !== 32) return null;
+    $parts = explode(':', (string)$encrypted);
+    if (count($parts) !== 4 || $parts[0] !== 'v1') return null;
+    $iv = base64_decode($parts[1], true);
+    $tag = base64_decode($parts[2], true);
+    $cipher = base64_decode($parts[3], true);
+    if ($iv === false || $tag === false || $cipher === false) return null;
+    $plain = openssl_decrypt($cipher, 'aes-256-gcm', $masterKey, OPENSSL_RAW_DATA, $iv, $tag);
+    return $plain === false ? null : $plain;
+}
+
+// ===== INVENTARIO DE CLAVES =====
+
+// Todas las claves (activas primero). Nunca devuelve secretos en claro.
+function m4_api_keys($includeRevoked = true) {
+    global $db;
+    try {
+        $sql = "SELECT id, label, key_prefix, key_hash, created_at, last_used_at, revoked_at FROM api_keys"
+            . ($includeRevoked ? '' : ' WHERE revoked_at IS NULL')
+            . " ORDER BY (revoked_at IS NULL) DESC, created_at DESC, id DESC";
+        return $db->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+    } catch (\Throwable $e) {
+        return [];
+    }
+}
+
+// Una clave por id (null si no existe).
+function m4_api_key_by_id($id) {
+    global $db;
+    try {
+        $stmt = $db->prepare("SELECT * FROM api_keys WHERE id = ? LIMIT 1");
+        $stmt->execute([(int)$id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    } catch (\Throwable $e) {
+        return null;
+    }
+}
+
+// Número de claves activas.
+function m4_api_key_count_active() {
+    return count(m4_api_keys(false));
+}
+
+// Crea una clave nueva y devuelve la clave y el secreto en claro UNA vez.
+// null si no se pudo (sin clave maestra, sin permisos o error de BD).
+function m4_api_key_create($label) {
+    global $db;
+    $label = trim((string)$label);
+    if ($label === '') $label = 'API key';
+    if (m4_api_strlen($label) > 80) $label = substr($label, 0, 80);
+
+    $master = m4_api_master_key(true);
+    if ($master === '') return null;
+
+    $key = m4_api_generate_key();
+    $secret = m4_api_generate_secret();
+    $encrypted = m4_api_encrypt_secret($secret, $master);
+    if ($encrypted === null) return null;
+
+    $prefix = substr($key, 0, 12) . '…' . substr($key, -4);
+    try {
+        $stmt = $db->prepare("INSERT INTO api_keys (label, key_prefix, key_hash, secret_enc) VALUES (?, ?, ?, ?)");
+        $stmt->execute([$label, $prefix, hash('sha256', $key), $encrypted]);
+        return ['id' => (int)$db->lastInsertId(), 'label' => $label, 'key' => $key, 'secret' => $secret];
+    } catch (\Throwable $e) {
+        return null;
+    }
+}
+
+// Revoca una clave activa (deja de aceptarse al instante).
+function m4_api_key_revoke($id) {
+    global $db;
+    try {
+        $stmt = $db->prepare("UPDATE api_keys SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL");
+        $stmt->execute([(int)$id]);
+        return $stmt->rowCount() > 0;
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
+// Elimina definitivamente una clave ya revocada.
+function m4_api_key_delete($id) {
+    global $db;
+    try {
+        $stmt = $db->prepare("DELETE FROM api_keys WHERE id = ? AND revoked_at IS NOT NULL");
+        $stmt->execute([(int)$id]);
+        return $stmt->rowCount() > 0;
+    } catch (\Throwable $e) {
+        return false;
+    }
 }
 
 // Clave de API nueva (solo se muestra al generarla).
@@ -190,26 +322,54 @@ function m4_api_auth_fails($ip, $minutes = M4_API_AUTH_WINDOW) {
 
 // ===== AUTENTICACIÓN =====
 
-// Verifica clave + firma. Devuelve 'ok', 'unauthorized' o 'not_configured'.
+// Verifica clave + firma contra el inventario (o la credencial heredada del
+// .env). Devuelve 'ok', 'unauthorized' o 'not_configured'.
 // No responde HTTP ni registra nada: eso lo hace el router.
 function m4_api_auth($method, $path, $rawBody, $now = null) {
-    $keyHash = (string)m4_api_env('M4_API_KEY_HASH', '');
-    $secret  = (string)m4_api_env('M4_API_SIGNING_SECRET', '');
-    if ($keyHash === '' || $secret === '') return 'not_configured';
+    global $db;
+
+    if (!m4_api_configured()) return 'not_configured';
 
     $auth = m4_api_header('Authorization');
     if ($auth === '') $auth = (string)($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
     if (!preg_match('/^Bearer\s+(\S+)$/', trim($auth), $m)) return 'unauthorized';
-    if (!hash_equals(strtolower($keyHash), hash('sha256', $m[1]))) return 'unauthorized';
 
     $ts  = m4_api_header('X-M4-Timestamp');
     $sig = m4_api_header('X-M4-Signature');
     $now = $now === null ? time() : (int)$now;
     if (!ctype_digit($ts) || abs($now - (int)$ts) > M4_API_CLOCK_SKEW) return 'unauthorized';
 
-    $signed   = $method . "\n" . $path . "\n" . $ts . "\n" . hash('sha256', $rawBody);
-    $expected = 'sha256=' . hash_hmac('sha256', $signed, $secret);
-    return hash_equals($expected, $sig) ? 'ok' : 'unauthorized';
+    $signed = $method . "\n" . $path . "\n" . $ts . "\n" . hash('sha256', $rawBody);
+    $presentedHash = hash('sha256', $m[1]);
+
+    // Inventario de claves
+    try {
+        if ($db) {
+            $stmt = $db->query("SELECT id, key_hash, secret_enc FROM api_keys WHERE revoked_at IS NULL");
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                if (!hash_equals((string)$row['key_hash'], $presentedHash)) continue;
+                $secret = m4_api_decrypt_secret((string)$row['secret_enc']);
+                if ($secret === null) return 'unauthorized';
+                $expected = 'sha256=' . hash_hmac('sha256', $signed, $secret);
+                if (!hash_equals($expected, $sig)) return 'unauthorized';
+                $upd = $db->prepare("UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?");
+                $upd->execute([(int)$row['id']]);
+                return 'ok';
+            }
+        }
+    } catch (\Throwable $e) {
+        // Si falla el inventario se intenta la credencial heredada
+    }
+
+    // Credencial heredada (pareja antigua en .env)
+    $keyHash = (string)m4_api_env('M4_API_KEY_HASH', '');
+    $secret  = (string)m4_api_env('M4_API_SIGNING_SECRET', '');
+    if ($keyHash !== '' && $secret !== '' && hash_equals(strtolower($keyHash), $presentedHash)) {
+        $expected = 'sha256=' . hash_hmac('sha256', $signed, $secret);
+        return hash_equals($expected, $sig) ? 'ok' : 'unauthorized';
+    }
+
+    return 'unauthorized';
 }
 
 // ===== VALIDACIÓN DEL PAYLOAD =====

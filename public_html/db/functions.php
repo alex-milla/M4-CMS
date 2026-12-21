@@ -63,12 +63,26 @@ function createTable() {
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )";
 
+    // Inventario de credenciales de la API (varias claves, secretos cifrados).
+    $sql_api_keys = "CREATE TABLE IF NOT EXISTS api_keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        label TEXT NOT NULL,
+        key_prefix TEXT NOT NULL,
+        key_hash TEXT UNIQUE NOT NULL,
+        secret_enc TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        last_used_at DATETIME,
+        revoked_at DATETIME
+    )";
+
     $db->exec($sql_posts);
     $db->exec($sql_settings);
     $db->exec($sql_categories);
     $db->exec($sql_widgets);
     $db->exec($sql_api_publications);
+    $db->exec($sql_api_keys);
     $db->exec("CREATE INDEX IF NOT EXISTS idx_api_publications_post ON api_publications(post_id)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_api_keys_active ON api_keys(revoked_at)");
 
     // Tabla de IPs bloqueadas manualmente (anti-fuerza bruta)
     if (function_exists('ensureBanTable')) ensureBanTable();

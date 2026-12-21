@@ -375,6 +375,54 @@ putenv('M4_API_KEY_HASH');
 putenv('M4_API_SIGNING_SECRET');
 check('api configured sin credenciales', m4_api_configured() === false);
 
+// --- Inventario de claves de la API ---
+$apiKeyCols = array_column($GLOBALS['db']->query("PRAGMA table_info(api_keys)")->fetchAll(PDO::FETCH_ASSOC), 'name');
+check('api_keys existe', in_array('key_hash', $apiKeyCols) && in_array('secret_enc', $apiKeyCols));
+
+$master = hex2bin(str_repeat('ab', 32));
+$sealed = m4_api_encrypt_secret('secreto-de-prueba', $master);
+check('api secreto se cifra', is_string($sealed) && strpos($sealed, 'secreto-de-prueba') === false);
+check('api secreto se descifra', m4_api_decrypt_secret($sealed, $master) === 'secreto-de-prueba');
+check('api secreto con clave distinta no descifra', m4_api_decrypt_secret($sealed, hex2bin(str_repeat('cd', 32))) === null);
+
+putenv('M4_API_MASTER_KEY=' . str_repeat('ab', 32));
+putenv('M4_API_KEY_HASH');
+putenv('M4_API_SIGNING_SECRET');
+
+$keyA = m4_api_key_create('Smoke A');
+$keyB = m4_api_key_create('Smoke B');
+check('api inventario crea claves', is_array($keyA) && is_array($keyB) && $keyA['key'] !== $keyB['key']);
+check('api configured con inventario', m4_api_configured() === true);
+
+smoke_api_sign('GET', '/api/v1/ping', '', $keyA['key'], $keyA['secret']);
+check('api auth con clave A', m4_api_auth('GET', '/api/v1/ping', '') === 'ok');
+smoke_api_sign('GET', '/api/v1/ping', '', $keyB['key'], $keyB['secret']);
+check('api auth con clave B', m4_api_auth('GET', '/api/v1/ping', '') === 'ok');
+
+check('api revoca clave A', m4_api_key_revoke((int)$keyA['id']) === true);
+smoke_api_sign('GET', '/api/v1/ping', '', $keyA['key'], $keyA['secret']);
+check('api clave revocada -> unauthorized', m4_api_auth('GET', '/api/v1/ping', '') === 'unauthorized');
+smoke_api_sign('GET', '/api/v1/ping', '', $keyB['key'], $keyB['secret']);
+check('api clave B sigue funcionando', m4_api_auth('GET', '/api/v1/ping', '') === 'ok');
+
+check('api no borra clave activa', m4_api_key_delete((int)$keyB['id']) === false);
+check('api borra clave revocada', m4_api_key_delete((int)$keyA['id']) === true);
+check('api clave A ya no existe', m4_api_key_by_id((int)$keyA['id']) === null);
+
+// Credencial heredada del .env (sin tocar el .env real)
+putenv('M4_API_KEY_HASH=' . hash('sha256', 'm4_live_legacy'));
+putenv('M4_API_SIGNING_SECRET=legacy-secret');
+check('api legacy detectada', m4_api_legacy_configured() === true);
+smoke_api_sign('GET', '/api/v1/ping', '', 'm4_live_legacy', 'legacy-secret');
+check('api auth legacy', m4_api_auth('GET', '/api/v1/ping', '') === 'ok');
+
+// Limpieza
+putenv('M4_API_KEY_HASH');
+putenv('M4_API_SIGNING_SECRET');
+putenv('M4_API_MASTER_KEY');
+m4_api_key_revoke((int)$keyB['id']);
+m4_api_key_delete((int)$keyB['id']);
+
 check('api no genera pageviews', (int)analytics_stats($from, $today)['actions'] === $viewsBefore);
 
 putenv('M4_API_KEY_HASH');
