@@ -46,6 +46,13 @@
 
 RewriteEngine On
 
+# Autorización: Apache/PHP-FPM no siempre pasa la cabecera Authorization a PHP.
+RewriteCond %{HTTP:Authorization} ^(.+)$
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]
+
+# API de publicación remota: /api/v1/... -> api/index.php (antes de la regla de slug)
+RewriteRule ^api/v1/(.*)$ api/index.php?path=$1 [L,QSA]
+
 # Página genérica para URLs inexistentes
 ErrorDocument 404 /404.php
 

@@ -62,13 +62,43 @@ If the site runs behind Cloudflare (or another proxy), the CMS resolves the **re
 
 Addresses belonging to a CDN edge are shown with a `proxy` badge and **cannot be blocked**: banning one would lock out every visitor sharing that edge.
 
+## Publishing API
+
+The CMS exposes a server-to-server REST API so any external client (a script, a desktop or mobile app, a cloud service or an automation) can publish posts. It is neutral: HTTPS + JSON + HMAC-SHA256, no SDK and no dependency on a specific platform.
+
+- **Base URL:** `https://your-domain/api/v1`
+- **Authentication on every request** (no session, no cookies, no CSRF):
+  - `Authorization: Bearer m4_live_...`
+  - `X-M4-Timestamp: <unix seconds>` (rejected if it differs more than 300 s from the server clock)
+  - `X-M4-Signature: sha256=<hex>`: HMAC-SHA256 with the signing secret over `METHOD \n PATH \n TIMESTAMP \n SHA256(raw body)`
+- **Endpoints:**
+  - `GET /ping` — check credentials and signature
+  - `POST /posts` — create a post (`draft` or `published`), idempotent per `external_id`
+  - `POST /posts/{id}/publish` — publish a draft created by the API
+  - `GET /posts/by-external-id/{external_id}` — status and URL of a previous publication
+  - `PATCH /posts/{id}` — update title, content, category, tags or metadata (the slug never changes)
+- The post content uses the native M4 format: plain text, blank-line paragraphs, auto-linked URLs and `[code]…[/code]` blocks. The CMS escapes everything, so the API never accepts HTML.
+- `metadata` is an opaque JSON object stored as-is and never shown publicly.
+- Publishing does not record analytics page views.
+
+Credentials live in the server `.env` (blocked by `.htaccess`, never in the repository or the database):
+
+```ini
+M4_API_KEY_HASH=<sha256 hex of the full key>
+M4_API_SIGNING_SECRET=<random secret, at least 32 bytes>
+```
+
+Without those variables the API answers `503 api_not_configured`. To revoke or rotate the key, change the values in `.env`. Apache forwards the `Authorization` header to PHP via `.htaccess`; on Nginx add `fastcgi_param HTTP_AUTHORIZATION $http_authorization;`.
+
 ## Project structure
 
 ```
 public_html/
+├── api/            Publishing API router (api/index.php)
 ├── assets/         Frontend styles (FinSec)
 ├── db/             Database connection and data functions
 │   ├── analytics.php  Web analytics (own SQLite database: db/analytics.db)
+│   ├── api.php     Publishing API: auth, validation and data operations
 │   └── backups/    Update backups (web access denied)
 ├── entrada/        Admin panel (dashboard, posts, blocks, settings, logs, statistics, updates, login)
 ├── helpers/        i18n, theme, icons, content, session, auth, CSRF, client IP, analytics and blocks helpers

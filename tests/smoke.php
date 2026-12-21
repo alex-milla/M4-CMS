@@ -223,6 +223,136 @@ check('perfil con retencion completa', (int)$profileFull['visits'] >= 1);
 check('perfil incluye las paginas de cada visita', !empty($profileFull['log'][0]['actions_list']));
 check('perfil con rango informado', ($profileFull['start'] ?? '') !== '' && ($profileFull['end'] ?? '') !== '');
 
+// --- API de publicación remota (Bearer + firma HMAC) ---
+$apiCols = array_column($GLOBALS['db']->query("PRAGMA table_info(api_publications)")->fetchAll(PDO::FETCH_ASSOC), 'name');
+check('api_publications existe', in_array('external_id', $apiCols) && in_array('payload_hash', $apiCols));
+
+$apiKey = 'm4_live_smoke_key_0123456789';
+$apiSecret = str_repeat('k', 32);
+putenv('M4_API_KEY_HASH=' . hash('sha256', $apiKey));
+putenv('M4_API_SIGNING_SECRET=' . $apiSecret);
+
+function smoke_api_sign($method, $path, $body, $key, $secret, $ts = null) {
+    $ts = (string)($ts === null ? time() : $ts);
+    $signed = $method . "\n" . $path . "\n" . $ts . "\n" . hash('sha256', $body);
+    $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $key;
+    $_SERVER['HTTP_X_M4_TIMESTAMP'] = $ts;
+    $_SERVER['HTTP_X_M4_SIGNATURE'] = 'sha256=' . hash_hmac('sha256', $signed, $secret);
+}
+
+smoke_api_sign('GET', '/api/v1/ping', '', $apiKey, $apiSecret);
+check('api auth correcta', m4_api_auth('GET', '/api/v1/ping', '') === 'ok');
+check('api auth clave incorrecta',
+    (function () use ($apiKey, $apiSecret) {
+        smoke_api_sign('GET', '/api/v1/ping', '', 'm4_live_otra_clave', $apiSecret);
+        return m4_api_auth('GET', '/api/v1/ping', '') === 'unauthorized';
+    })());
+check('api auth firma incorrecta',
+    (function () use ($apiKey) {
+        smoke_api_sign('GET', '/api/v1/ping', '', $apiKey, str_repeat('x', 32));
+        return m4_api_auth('GET', '/api/v1/ping', '') === 'unauthorized';
+    })());
+check('api auth timestamp caducado',
+    (function () use ($apiKey, $apiSecret) {
+        smoke_api_sign('GET', '/api/v1/ping', '', $apiKey, $apiSecret, time() - 600);
+        return m4_api_auth('GET', '/api/v1/ping', '') === 'unauthorized';
+    })());
+check('api auth cuerpo alterado',
+    (function () use ($apiKey, $apiSecret) {
+        smoke_api_sign('POST', '/api/v1/posts', '{"a":1}', $apiKey, $apiSecret);
+        return m4_api_auth('POST', '/api/v1/posts', '{"a":2}') === 'unauthorized';
+    })());
+
+$publishedBefore = countPublishedPosts();
+$viewsBefore = (int)analytics_stats($from, $today)['actions'];
+
+$apiPayload = [
+    'external_id'  => 'smoke-api-0001',
+    'status'       => 'draft',
+    'title'        => 'Entrada de la API',
+    'slug'         => 'entrada-de-la-api',
+    'category'     => 'API',
+    'tags'         => ['uno', 'dos'],
+    'content_text' => "Primer parrafo\n\n[code=Ejemplo]\nhttps://no-autoenlaza.example\n[/code]",
+    'metadata'     => ['origen' => 'smoke', 'ref' => 42],
+];
+list($apiData, $apiFields) = m4_api_validate_post($apiPayload);
+check('api valida payload correcto', empty($apiFields));
+list($apiCode, $apiCreated) = m4_api_create_post($apiData);
+check('api crea borrador', $apiCode === 201 && $apiCreated['created'] === true && (int)$apiCreated['id'] > 0);
+$apiId = (int)$apiCreated['id'];
+$apiSlug = (string)$apiCreated['slug'];
+check('api borrador no aparece en portada', countPublishedPosts() === $publishedBefore);
+
+$metaRaw = $GLOBALS['db']->query("SELECT metadata_json FROM api_publications WHERE post_id = " . $apiId)->fetchColumn();
+$meta = json_decode((string)$metaRaw, true);
+check('api guarda metadata opaca', is_array($meta) && ($meta['origen'] ?? '') === 'smoke');
+
+list($apiCode2, $apiAgain) = m4_api_create_post($apiData);
+check('api POST idempotente', $apiCode2 === 200 && $apiAgain['created'] === false && (int)$apiAgain['id'] === $apiId);
+$apiConflict = $apiData;
+$apiConflict['title'] = 'Otro titulo';
+check('api conflicto de external_id', m4_api_create_post($apiConflict)[0] === 409);
+
+list($apiPubCode, $apiPubBody) = m4_api_publish_post($apiId);
+check('api publica borrador', $apiPubCode === 200 && $apiPubBody['status'] === 'published');
+check('api publicado aparece en portada', countPublishedPosts() === $publishedBefore + 1);
+check('api publicar es idempotente', m4_api_publish_post($apiId)[0] === 200);
+
+list($apiGetCode, $apiGetBody) = m4_api_find_by_external_id('smoke-api-0001');
+check('api consulta por external_id', $apiGetCode === 200 && (int)$apiGetBody['id'] === $apiId);
+check('api external_id desconocido -> 404', m4_api_find_by_external_id('smoke-api-9999')[0] === 404);
+
+$apiReserved = ['external_id' => 'smoke-api-0002', 'title' => 'api', 'slug' => 'api', 'content_text' => 'contenido'];
+list($apiResData, ) = m4_api_validate_post($apiReserved);
+list($apiResCode, $apiResBody) = m4_api_create_post($apiResData);
+check('api slug reservado se renombra', $apiResCode === 201 && $apiResBody['slug'] !== 'api');
+
+list($apiUpdCode, $apiUpdBody) = m4_api_update_post($apiId, ['title' => 'Titulo actualizado']);
+check('api PATCH actualiza sin cambiar slug', $apiUpdCode === 200 && $apiUpdBody['slug'] === $apiSlug);
+check('api PATCH no cambia el estado', (string)getPostById($apiId)['status'] === 'published');
+check('api PATCH post manual -> 404', m4_api_update_post((int)$id, ['title' => 'no'])[0] === 404);
+check('api publicar post manual -> 404', m4_api_publish_post((int)$id)[0] === 404);
+
+list(, $apiV) = m4_api_validate_post(['external_id' => 'smoke-api-0003', 'content_text' => 'x']);
+check('api valida titulo obligatorio', isset($apiV['title']));
+list(, $apiV) = m4_api_validate_post(['external_id' => 'smoke-api-0003', 'title' => 't', 'content_text' => 'x', 'metadata' => ['a', 'b']]);
+check('api valida metadata objeto', ($apiV['metadata'] ?? '') === 'must_be_object');
+list(, $apiV) = m4_api_validate_post(['external_id' => 'smoke-api-0003', 'title' => 't', 'content_text' => 'x', 'campo' => 1]);
+check('api rechaza campo desconocido', isset($apiV['campo']));
+list(, $apiV) = m4_api_validate_post(['external_id' => 'bad', 'title' => 't', 'content_text' => 'x']);
+check('api valida external_id', isset($apiV['external_id']));
+list(, $apiV) = m4_api_validate_post(['external_id' => 'smoke-api-0003', 'title' => 't', 'content_text' => 'x', 'tags' => ['a,b']]);
+check('api valida tags', isset($apiV['tags']));
+list(, $apiV) = m4_api_validate_post([], true);
+check('api PATCH exige algun campo', isset($apiV['_']));
+
+$apiHtml = postContentHtml("Texto\n\n<script>alert(1)</script>\n\n[code]https://no-enlaza.example[/code]");
+check('api contenido escapa HTML', strpos($apiHtml, '<script>alert(1)</script>') === false);
+check('api contenido mantiene bloques y autoenlaces',
+    strpos($apiHtml, 'class="post-code"') !== false
+    && strpos(postContentHtml('Ver https://ejemplo.com/x'), '<a href=') !== false);
+
+check('api rate limit permite', m4_api_rate_hit('198.51.100.77', 2, 1000000) === true);
+check('api rate limit permite 2', m4_api_rate_hit('198.51.100.77', 2, 1000000) === true);
+check('api rate limit bloquea', m4_api_rate_hit('198.51.100.77', 2, 1000000) === false);
+
+// Reintento tras borrar el post desde el panel: el external_id se reutiliza.
+deletePost($apiId);
+list($apiRecode, $apiReBody) = m4_api_create_post($apiData);
+check('api recrea tras borrado manual', $apiRecode === 201 && (int)$apiReBody['id'] !== $apiId);
+
+$_SERVER['REMOTE_ADDR'] = '198.51.100.77';
+logAdminEvent('api_auth_fail', 'GET /api/v1/ping');
+check('api cuenta fallos de autenticacion', m4_api_auth_fails('198.51.100.77') >= 1);
+
+check('api no genera pageviews', (int)analytics_stats($from, $today)['actions'] === $viewsBefore);
+
+putenv('M4_API_KEY_HASH');
+putenv('M4_API_SIGNING_SECRET');
+unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['HTTP_X_M4_TIMESTAMP'], $_SERVER['HTTP_X_M4_SIGNATURE']);
+$_SERVER['REMOTE_ADDR'] = '8.8.8.8';
+
 @unlink($tmpDb);
 @unlink($tmpAnalytics);
 

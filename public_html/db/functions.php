@@ -5,6 +5,7 @@
 //   widgets.php  · bloques
 //   logs.php     · registro de actividad y anti-fuerza bruta
 //   auth.php     · credenciales y ruta del panel admin
+//   api.php      · API de publicación remota (Bearer + firma HMAC)
 //
 // Se mantiene este archivo como punto de entrada para no cambiar los llamadores.
 
@@ -51,10 +52,23 @@ function createTable() {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )";
 
+    // Publicaciones creadas por la API remota (idempotencia y metadata opaca).
+    $sql_api_publications = "CREATE TABLE IF NOT EXISTS api_publications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        external_id TEXT UNIQUE NOT NULL,
+        post_id INTEGER NOT NULL REFERENCES posts(id),
+        payload_hash TEXT NOT NULL,
+        metadata_json TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )";
+
     $db->exec($sql_posts);
     $db->exec($sql_settings);
     $db->exec($sql_categories);
     $db->exec($sql_widgets);
+    $db->exec($sql_api_publications);
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_api_publications_post ON api_publications(post_id)");
 
     // Tabla de IPs bloqueadas manualmente (anti-fuerza bruta)
     if (function_exists('ensureBanTable')) ensureBanTable();
@@ -100,5 +114,6 @@ require_once __DIR__ . '/posts.php';
 require_once __DIR__ . '/widgets.php';
 require_once __DIR__ . '/logs.php';
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/api.php';   // API de publicación remota (solo define funciones)
 
 syncAdminPath();

@@ -1,0 +1,501 @@
+<?php
+// API de publicación remota (REST JSON, servidor a servidor).
+// Parte del agregador db/functions.php.
+//
+// Aquí solo viven funciones: incluir este archivo no ejecuta nada ni imprime
+// nada. El router HTTP está en public_html/api/index.php.
+//
+// Autenticación: clave Bearer + firma HMAC-SHA256 sobre
+//   MÉTODO \n RUTA \n TIMESTAMP \n SHA256(cuerpo_crudo)
+// Los secretos se leen del .env del servidor (nunca de la base de datos).
+
+// Valores del contrato. Se declaran con guardas por si el archivo se incluye
+// dos veces en algún contexto.
+if (!defined('M4_API_VERSION'))     define('M4_API_VERSION', '1');
+if (!defined('M4_API_MAX_BODY'))    define('M4_API_MAX_BODY', 262144); // 256 KB
+if (!defined('M4_API_RATE_LIMIT'))  define('M4_API_RATE_LIMIT', 30);   // peticiones/minuto/IP
+if (!defined('M4_API_AUTH_FAILS'))  define('M4_API_AUTH_FAILS', 20);   // fallos de auth máximos
+if (!defined('M4_API_AUTH_WINDOW')) define('M4_API_AUTH_WINDOW', 15);  // minutos
+if (!defined('M4_API_CLOCK_SKEW'))  define('M4_API_CLOCK_SKEW', 300);  // segundos
+
+// ===== ENTORNO =====
+
+// Lee una variable de entorno: primero el entorno del proceso (getenv) y,
+// si no existe, el .env de public_html/ (mismo criterio que getCreds()).
+// Nunca expone valores: solo devuelve el valor pedido.
+function m4_api_env($key, $default = null) {
+    $value = getenv((string)$key);
+    if ($value !== false && $value !== '') return (string)$value;
+
+    static $fileVars = null;
+    if ($fileVars === null) {
+        $fileVars = [];
+        $envFile = dirname(__DIR__) . '/.env';
+        if (is_file($envFile)) {
+            @chmod($envFile, 0600);
+            $lines = @file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+            foreach ($lines as $line) {
+                $line = trim($line);
+                if ($line === '' || $line[0] === '#') continue;
+                $pos = strpos($line, '=');
+                if ($pos === false) continue;
+                $k = trim(substr($line, 0, $pos));
+                $v = trim(substr($line, $pos + 1));
+                if ($k !== '') $fileVars[$k] = $v;
+            }
+        }
+    }
+    return array_key_exists((string)$key, $fileVars) ? $fileVars[(string)$key] : $default;
+}
+
+// Cabecera HTTP normalizada (X-M4-Timestamp -> HTTP_X_M4_TIMESTAMP).
+function m4_api_header($name) {
+    $key = 'HTTP_' . strtoupper(str_replace('-', '_', (string)$name));
+    return (string)($_SERVER[$key] ?? '');
+}
+
+// ===== LÍMITES =====
+
+// Contador de peticiones por IP y minuto. Devuelve false si se supera el
+// límite. Si el contador falla, no bloquea (la API sigue funcionando).
+function m4_api_rate_hit($ip, $limit = M4_API_RATE_LIMIT, $now = null) {
+    global $db;
+    if (!$db) return true;
+    $ip = (string)$ip;
+    if ($ip === '') return true;
+    $now = $now === null ? time() : (int)$now;
+    $window = intdiv($now, 60);
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS api_rate_limits (
+            ip TEXT PRIMARY KEY,
+            window_start INTEGER NOT NULL,
+            hits INTEGER NOT NULL
+        )");
+        // Limpieza barata de ventanas antiguas
+        $db->exec("DELETE FROM api_rate_limits WHERE window_start < " . ($window - 5));
+
+        $stmt = $db->prepare("SELECT window_start, hits FROM api_rate_limits WHERE ip = ?");
+        $stmt->execute([$ip]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row || (int)$row['window_start'] !== $window) {
+            $stmt = $db->prepare("INSERT INTO api_rate_limits (ip, window_start, hits) VALUES (?, ?, 1)
+                ON CONFLICT(ip) DO UPDATE SET window_start = excluded.window_start, hits = 1");
+            $stmt->execute([$ip, $window]);
+            return true;
+        }
+        if ((int)$row['hits'] >= (int)$limit) return false;
+        $stmt = $db->prepare("UPDATE api_rate_limits SET hits = hits + 1 WHERE ip = ?");
+        $stmt->execute([$ip]);
+        return true;
+    } catch (\Throwable $e) {
+        return true;
+    }
+}
+
+// Fallos de autenticación recientes desde una IP (mismo patrón que
+// countRecentLoginFails). admin_logs.created_at está en UTC.
+function m4_api_auth_fails($ip, $minutes = M4_API_AUTH_WINDOW) {
+    global $db;
+    try {
+        if (!$db) return 0;
+        if (function_exists('ensureLogTable')) ensureLogTable();
+        $stmt = $db->prepare("SELECT COUNT(*) FROM admin_logs
+            WHERE event = 'api_auth_fail' AND ip = ?
+              AND created_at > datetime('now', '-' || ? || ' minutes')");
+        $stmt->execute([(string)$ip, (int)$minutes]);
+        return (int)$stmt->fetchColumn();
+    } catch (\Throwable $e) {
+        return 0;
+    }
+}
+
+// ===== AUTENTICACIÓN =====
+
+// Verifica clave + firma. Devuelve 'ok', 'unauthorized' o 'not_configured'.
+// No responde HTTP ni registra nada: eso lo hace el router.
+function m4_api_auth($method, $path, $rawBody, $now = null) {
+    $keyHash = (string)m4_api_env('M4_API_KEY_HASH', '');
+    $secret  = (string)m4_api_env('M4_API_SIGNING_SECRET', '');
+    if ($keyHash === '' || $secret === '') return 'not_configured';
+
+    $auth = m4_api_header('Authorization');
+    if ($auth === '') $auth = (string)($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+    if (!preg_match('/^Bearer\s+(\S+)$/', trim($auth), $m)) return 'unauthorized';
+    if (!hash_equals(strtolower($keyHash), hash('sha256', $m[1]))) return 'unauthorized';
+
+    $ts  = m4_api_header('X-M4-Timestamp');
+    $sig = m4_api_header('X-M4-Signature');
+    $now = $now === null ? time() : (int)$now;
+    if (!ctype_digit($ts) || abs($now - (int)$ts) > M4_API_CLOCK_SKEW) return 'unauthorized';
+
+    $signed   = $method . "\n" . $path . "\n" . $ts . "\n" . hash('sha256', $rawBody);
+    $expected = 'sha256=' . hash_hmac('sha256', $signed, $secret);
+    return hash_equals($expected, $sig) ? 'ok' : 'unauthorized';
+}
+
+// ===== VALIDACIÓN DEL PAYLOAD =====
+
+function m4_api_strlen($value) {
+    return function_exists('mb_strlen') ? mb_strlen((string)$value, 'UTF-8') : strlen((string)$value);
+}
+
+// ¿Es un array con claves secuenciales 0..n-1? (array_is_list es PHP 8.1)
+function m4_api_is_list(array $value) {
+    if ($value === []) return true;
+    return array_keys($value) === range(0, count($value) - 1);
+}
+
+// Valida y normaliza el payload de POST (crear) o PATCH (actualizar).
+// Devuelve [$data, $fields]: $fields vacío si todo es válido.
+function m4_api_validate_post(array $payload, $isPatch = false) {
+    $fields = [];
+    $data = [];
+
+    $allowed = $isPatch
+        ? ['title', 'content_text', 'category', 'tags', 'metadata']
+        : ['external_id', 'status', 'title', 'slug', 'category', 'tags', 'content_text', 'metadata'];
+
+    foreach (array_keys($payload) as $key) {
+        if (!in_array($key, $allowed, true)) $fields[(string)$key] = 'unknown_field';
+    }
+
+    if ($isPatch && empty(array_intersect(array_keys($payload), $allowed))) {
+        $fields['_'] = 'at_least_one_field';
+    }
+
+    if (!$isPatch) {
+        $externalId = $payload['external_id'] ?? null;
+        if (!is_string($externalId) || !preg_match('/^[A-Za-z0-9._-]{8,128}$/', $externalId)) {
+            $fields['external_id'] = 'invalid';
+        } else {
+            $data['external_id'] = $externalId;
+        }
+    }
+
+    if (array_key_exists('status', $payload) && !$isPatch) {
+        $status = $payload['status'];
+        if (!in_array($status, ['draft', 'published'], true)) {
+            $fields['status'] = 'invalid';
+        } else {
+            $data['status'] = $status;
+        }
+    }
+
+    $titleRequired = !$isPatch;
+    if (array_key_exists('title', $payload) || $titleRequired) {
+        $title = $payload['title'] ?? null;
+        if (!is_string($title)) {
+            $fields['title'] = 'required';
+        } else {
+            $title = trim($title);
+            $len = m4_api_strlen($title);
+            if ($len < 1) $fields['title'] = 'required';
+            elseif ($len > 300) $fields['title'] = 'too_long';
+            else $data['title'] = $title;
+        }
+    }
+
+    $contentRequired = !$isPatch;
+    if (array_key_exists('content_text', $payload) || $contentRequired) {
+        $content = $payload['content_text'] ?? null;
+        if (!is_string($content) || trim($content) === '') {
+            $fields['content_text'] = 'required';
+        } else {
+            $len = m4_api_strlen($content);
+            if ($len > 100000) $fields['content_text'] = 'too_long';
+            else $data['content_text'] = $content; // se guarda tal cual
+        }
+    }
+
+    if (!$isPatch && array_key_exists('slug', $payload)) {
+        $slug = $payload['slug'];
+        if (!is_string($slug) || !preg_match('/^[a-z0-9-]{1,120}$/', $slug)) {
+            $fields['slug'] = 'invalid';
+        } else {
+            $data['slug'] = $slug;
+        }
+    }
+
+    if (array_key_exists('category', $payload)) {
+        $category = $payload['category'];
+        if (!is_string($category)) {
+            $fields['category'] = 'invalid';
+        } else {
+            $category = trim($category);
+            if (m4_api_strlen($category) > 80) $fields['category'] = 'too_long';
+            else $data['category'] = $category;
+        }
+    }
+
+    if (array_key_exists('tags', $payload)) {
+        $tags = $payload['tags'];
+        if (!is_array($tags) || !m4_api_is_list($tags)) {
+            $fields['tags'] = 'invalid';
+        } elseif (count($tags) > 12) {
+            $fields['tags'] = 'too_many';
+        } else {
+            $clean = [];
+            foreach ($tags as $tag) {
+                if (!is_string($tag) || trim($tag) === '' || m4_api_strlen(trim($tag)) > 50 || strpos($tag, ',') !== false) {
+                    $fields['tags'] = 'invalid';
+                    $clean = [];
+                    break;
+                }
+                $clean[] = trim($tag);
+            }
+            if (empty($fields['tags'])) $data['tags'] = $clean;
+        }
+    }
+
+    if (array_key_exists('metadata', $payload)) {
+        $metadata = $payload['metadata'];
+        if (!is_array($metadata)) {
+            $fields['metadata'] = 'invalid';
+        } elseif (count($metadata) > 0 && m4_api_is_list($metadata)) {
+            $fields['metadata'] = 'must_be_object';
+        } else {
+            $encoded = json_encode($metadata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($encoded === false) $fields['metadata'] = 'invalid';
+            elseif (strlen($encoded) > 65536) $fields['metadata'] = 'too_large';
+            else $data['metadata'] = $metadata;
+        }
+    }
+
+    return [$data, $fields];
+}
+
+// ===== HASH CANÓNICO =====
+
+// Ordena claves recursivamente para que el mismo payload en otro orden
+// produzca el mismo hash (idempotencia estable).
+function m4_api_canonicalize($value) {
+    if (!is_array($value)) return $value;
+    $out = [];
+    foreach ($value as $k => $v) $out[$k] = m4_api_canonicalize($v);
+    ksort($out);
+    return $out;
+}
+
+function m4_api_payload_hash(array $payload) {
+    $canonical = m4_api_canonicalize($payload);
+    return hash('sha256', (string)json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+}
+
+// ===== CONSULTAS =====
+
+// Publicación de la API por external_id, con los datos del post.
+function m4_api_publication_by_external_id($externalId) {
+    global $db;
+    $stmt = $db->prepare("SELECT p.*, a.external_id, a.metadata_json, a.payload_hash, a.updated_at AS api_updated_at
+        FROM api_publications a JOIN posts p ON p.id = a.post_id
+        WHERE a.external_id = ? LIMIT 1");
+    $stmt->execute([(string)$externalId]);
+    return $stmt->fetch(PDO::FETCH_ASSOC);
+}
+
+// Publicación de la API por id de post (null si el post no es de la API).
+function m4_api_publication_by_post_id($postId) {
+    global $db;
+    $stmt = $db->prepare("SELECT p.*, a.external_id, a.metadata_json, a.payload_hash, a.updated_at AS api_updated_at
+        FROM api_publications a JOIN posts p ON p.id = a.post_id
+        WHERE a.post_id = ? LIMIT 1");
+    $stmt->execute([(int)$postId]);
+    return $stmt->fetch(PDO::FETCH_ASSOC);
+}
+
+// Elimina registros huérfanos (el post se borró desde el panel) para que el
+// external_id pueda reutilizarse sin chocar con la clave UNIQUE.
+function m4_api_drop_orphan_publication($externalId) {
+    global $db;
+    try {
+        $stmt = $db->prepare("SELECT a.id FROM api_publications a
+            LEFT JOIN posts p ON p.id = a.post_id
+            WHERE a.external_id = ? AND p.id IS NULL");
+        $stmt->execute([(string)$externalId]);
+        $orphanId = $stmt->fetchColumn();
+        if ($orphanId !== false) {
+            $del = $db->prepare("DELETE FROM api_publications WHERE id = ?");
+            $del->execute([(int)$orphanId]);
+        }
+    } catch (\Throwable $e) {
+        // Si falla, se mantiene el comportamiento anterior
+    }
+}
+
+// Objeto de respuesta del contrato (sección 7).
+function m4_api_response_post($row, $created = false) {
+    $slug = (string)($row['slug'] ?? '');
+    $fallback = (string)($row['id'] ?? '');
+    return [
+        'id'          => (int)($row['id'] ?? 0),
+        'external_id' => (string)($row['external_id'] ?? ''),
+        'slug'        => $slug,
+        'status'      => (string)($row['status'] ?? ''),
+        'url'         => siteBaseUrl() . postUrl($slug !== '' ? $slug : $fallback),
+        'created'     => (bool)$created,
+    ];
+}
+
+// ===== OPERACIONES =====
+
+// POST /posts: crea o devuelve la publicación existente.
+// Devuelve [status_http, cuerpo].
+function m4_api_create_post(array $payload) {
+    global $db;
+
+    $externalId = (string)$payload['external_id'];
+    $hash = m4_api_payload_hash($payload);
+
+    $existing = m4_api_publication_by_external_id($externalId);
+    if (!$existing) m4_api_drop_orphan_publication($externalId);
+    if ($existing) {
+        if (hash_equals((string)$existing['payload_hash'], $hash)) {
+            return [200, m4_api_response_post($existing, false)];
+        }
+        return [409, ['error' => 'external_id_conflict']];
+    }
+
+    $title    = (string)$payload['title'];
+    $content  = (string)$payload['content_text'];
+    $status   = $payload['status'] ?? 'draft';
+    $slugIn   = (string)($payload['slug'] ?? '');
+    $category = (string)($payload['category'] ?? '');
+    $tags     = isset($payload['tags']) ? normalizeTags(implode(', ', $payload['tags'])) : '';
+    $metadata = array_key_exists('metadata', $payload)
+        ? json_encode($payload['metadata'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+        : null;
+
+    try {
+        $db->beginTransaction();
+
+        $slug = generateSlug($slugIn !== '' ? $slugIn : $title);
+        if ($category !== '') addCategory($category);
+
+        $stmt = $db->prepare("INSERT INTO posts (title, content, status, slug, category, tags, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, datetime('now','localtime'))");
+        $stmt->execute([$title, $content, $status, $slug, $category, $tags]);
+        $postId = (int)$db->lastInsertId();
+
+        $stmt = $db->prepare("INSERT INTO api_publications (external_id, post_id, payload_hash, metadata_json)
+            VALUES (?, ?, ?, ?)");
+        $stmt->execute([$externalId, $postId, $hash, $metadata]);
+
+        $db->commit();
+    } catch (\Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        // Carrera con el mismo external_id: otra petición lo insertó a la vez.
+        $existing = m4_api_publication_by_external_id($externalId);
+        if ($existing) {
+            if (hash_equals((string)$existing['payload_hash'], $hash)) {
+                return [200, m4_api_response_post($existing, false)];
+            }
+            return [409, ['error' => 'external_id_conflict']];
+        }
+        error_log('M4 API create: ' . $e->getMessage());
+        return [500, ['error' => 'internal_error']];
+    }
+
+    logAdminEvent('api_post_created', 'external_id=' . $externalId . ' slug=' . $slug . ' id=' . $postId);
+    return [201, m4_api_response_post(m4_api_publication_by_external_id($externalId), true)];
+}
+
+// POST /posts/{id}/publish: publica un borrador de la API (idempotente).
+function m4_api_publish_post($postId) {
+    global $db;
+
+    $pub = m4_api_publication_by_post_id($postId);
+    if (!$pub) return [404, ['error' => 'not_found']];
+
+    if (($pub['status'] ?? '') !== 'published') {
+        $stmt = $db->prepare("UPDATE posts SET status = 'published',
+            created_at = datetime('now','localtime'), updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?");
+        $stmt->execute([(int)$postId]);
+        logAdminEvent('api_post_published', 'external_id=' . $pub['external_id'] . ' slug=' . $pub['slug'] . ' id=' . (int)$postId);
+    }
+
+    return [200, m4_api_response_post(m4_api_publication_by_post_id($postId), false)];
+}
+
+// GET /posts/by-external-id/{external_id}
+function m4_api_find_by_external_id($externalId) {
+    $row = m4_api_publication_by_external_id($externalId);
+    if (!$row) return [404, ['error' => 'not_found']];
+    return [200, m4_api_response_post($row, false)];
+}
+
+// PATCH /posts/{id}: actualiza campos editables sin tocar slug ni status.
+function m4_api_update_post($postId, array $payload) {
+    global $db;
+
+    $pub = m4_api_publication_by_post_id($postId);
+    if (!$pub) return [404, ['error' => 'not_found']];
+
+    $sets = [];
+    $params = [];
+
+    if (array_key_exists('title', $payload)) {
+        $sets[] = 'title = ?';
+        $params[] = $payload['title'];
+    }
+    if (array_key_exists('content_text', $payload)) {
+        $sets[] = 'content = ?';
+        $params[] = $payload['content_text'];
+    }
+    if (array_key_exists('category', $payload)) {
+        $sets[] = 'category = ?';
+        $params[] = $payload['category'];
+        if ($payload['category'] !== '') addCategory($payload['category']);
+    }
+    if (array_key_exists('tags', $payload)) {
+        $sets[] = 'tags = ?';
+        $params[] = normalizeTags(implode(', ', $payload['tags']));
+    }
+
+    $hasMetadata = array_key_exists('metadata', $payload);
+    $metadataJson = $hasMetadata
+        ? json_encode($payload['metadata'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+        : null;
+
+    if (empty($sets) && !$hasMetadata) return [422, ['error' => 'validation_failed', 'fields' => ['_' => 'no_changes']]];
+
+    try {
+        $db->beginTransaction();
+        if (!empty($sets)) {
+            $sets[] = 'updated_at = CURRENT_TIMESTAMP';
+            $params[] = (int)$postId;
+            $stmt = $db->prepare('UPDATE posts SET ' . implode(', ', $sets) . ' WHERE id = ?');
+            $stmt->execute($params);
+        }
+        if ($hasMetadata) {
+            // Tras un PATCH el payload original ya no representa el estado actual:
+            // se actualiza el hash para que un POST repetido del original dé 409.
+            $current = m4_api_publication_by_post_id($postId);
+            $merged = [
+                'external_id'  => (string)$current['external_id'],
+                'status'       => (string)$current['status'],
+                'title'        => (string)$current['title'],
+                'slug'         => (string)$current['slug'],
+                'category'     => (string)$current['category'],
+                'tags'         => array_values(array_filter(array_map('trim', explode(',', (string)$current['tags'])))) ,
+                'content_text' => (string)$current['content'],
+                'metadata'     => $payload['metadata'],
+            ];
+            $stmt = $db->prepare("UPDATE api_publications SET metadata_json = ?, payload_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE post_id = ?");
+            $stmt->execute([$metadataJson, m4_api_payload_hash($merged), (int)$postId]);
+        } else {
+            $stmt = $db->prepare("UPDATE api_publications SET updated_at = CURRENT_TIMESTAMP WHERE post_id = ?");
+            $stmt->execute([(int)$postId]);
+        }
+        $db->commit();
+    } catch (\Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        error_log('M4 API update: ' . $e->getMessage());
+        return [500, ['error' => 'internal_error']];
+    }
+
+    $row = m4_api_publication_by_post_id($postId);
+    logAdminEvent('api_post_updated', 'external_id=' . $row['external_id'] . ' slug=' . $row['slug'] . ' id=' . (int)$postId);
+    return [200, m4_api_response_post($row, false)];
+}
