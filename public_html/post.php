@@ -161,7 +161,7 @@ list($_status_updated, )   = t('msg_status_updated');
                 <?php if ($isAdmin): ?>
                 <div class="post-admin">
                     <span class="post-admin__label"><?php echo finsec_icon('settings', 14); ?> <?php echo htmlspecialchars($_admin_menu); ?></span>
-                    <a href="edit.php?id=<?php echo $post['id']; ?>" class="post-admin__edit"><?php echo finsec_icon('pencil', 14); ?> <?php echo htmlspecialchars($_btn_edit); ?></a>
+                    <a href="<?php echo htmlspecialchars(adminUrl('edit-post.php')); ?>?id=<?php echo $post['id']; ?>" class="post-admin__edit"><?php echo finsec_icon('pencil', 14); ?> <?php echo htmlspecialchars($_btn_edit); ?></a>
                     <a href="delete.php?id=<?php echo $post['id']; ?>" onclick="return confirm('<?php echo htmlspecialchars($_confirm_delete, ENT_QUOTES); ?>');"><?php echo finsec_icon('trash', 14); ?> <?php echo htmlspecialchars($_btn_delete); ?></a>
                     <form method="POST" action=""<?php if (($post['status'] ?? 'published') === 'published'): ?> onsubmit="return confirm('<?php echo htmlspecialchars($_confirm_draft, ENT_QUOTES); ?>');"<?php endif; ?>>
                         <?php echo csrfField(); ?>

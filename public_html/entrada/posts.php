@@ -250,7 +250,7 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
                                             <?php if ($pinOrder > 0): ?>
                                             <span class="pin-flag" title="<?php echo htmlspecialchars($pinned_badge); ?>"><?php echo finsec_icon('pin', 12); ?></span>
                                             <?php endif; ?>
-                                            <a class="post-cell-title" href="../edit.php?id=<?php echo (int)$post['id']; ?>"><?php echo htmlspecialchars($truncFunc($post['title'], 0, 60)); ?><?php echo $lenFunc($post['title']) > 60 ? '…' : ''; ?></a>
+                                            <a class="post-cell-title" href="edit-post.php?id=<?php echo (int)$post['id']; ?>"><?php echo htmlspecialchars($truncFunc($post['title'], 0, 60)); ?><?php echo $lenFunc($post['title']) > 60 ? '…' : ''; ?></a>
                                         </div>
                                         <span class="post-cell-meta">
                                             <?php if (!empty($post['slug'])): ?>/<?php echo htmlspecialchars($post['slug']); ?><?php endif; ?>
@@ -301,7 +301,7 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
                                         </form>
                                         <?php endif; ?>
                                         <a href="<?php echo htmlspecialchars(postUrl($post['slug'] ?? $post['id'])); ?>" target="_blank" rel="noopener noreferrer" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_view); ?>" aria-label="<?php echo htmlspecialchars($btn_view); ?>"><?php echo finsec_icon('external-link', 14); ?></a>
-                                        <a href="../edit.php?id=<?php echo (int)$post['id']; ?>" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_edit); ?>" aria-label="<?php echo htmlspecialchars($btn_edit); ?>"><?php echo finsec_icon('pencil', 14); ?></a>
+                                        <a href="edit-post.php?id=<?php echo (int)$post['id']; ?>" class="action-btn icon-only" title="<?php echo htmlspecialchars($btn_edit); ?>" aria-label="<?php echo htmlspecialchars($btn_edit); ?>"><?php echo finsec_icon('pencil', 14); ?></a>
                                         <form method="POST" action="" class="inline-form" onsubmit="return confirm('<?php echo htmlspecialchars($confirm_delete, ENT_QUOTES); ?>');">
                                             <?php echo csrfField(); ?>
                                             <input type="hidden" name="delete_id" value="<?php echo (int)$post['id']; ?>">
