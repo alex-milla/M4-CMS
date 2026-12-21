@@ -345,6 +345,34 @@ check('api recrea tras borrado manual', $apiRecode === 201 && (int)$apiReBody['i
 $_SERVER['REMOTE_ADDR'] = '198.51.100.77';
 logAdminEvent('api_auth_fail', 'GET /api/v1/ping');
 check('api cuenta fallos de autenticacion', m4_api_auth_fails('198.51.100.77') >= 1);
+check('api registra el ultimo uso', is_array(m4_api_last_use()));
+
+// --- Credenciales de la API: generación y escritura segura del .env ---
+$genKey = m4_api_generate_key();
+$genSecret = m4_api_generate_secret();
+check('api key generada con formato', preg_match('/^m4_live_[A-Za-z0-9_-]{40,}$/', $genKey) === 1);
+check('api secret de 32 bytes', strlen($genSecret) === 64 && ctype_xdigit($genSecret));
+
+$envTmp = sys_get_temp_dir() . '/m4_env_' . getmypid() . '.env';
+file_put_contents($envTmp, "ADMIN_USER=algo\nADMIN_PASSWORD_HASH=xyz\n# comentario\n");
+check('api env escribe claves', m4_api_env_write(['M4_API_KEY_HASH' => 'abc', 'M4_API_SIGNING_SECRET' => 'def'], $envTmp) === true);
+$envContent = (string)file_get_contents($envTmp);
+check('api env conserva las claves de admin', strpos($envContent, 'ADMIN_USER=algo') !== false && strpos($envContent, 'ADMIN_PASSWORD_HASH=xyz') !== false && strpos($envContent, '# comentario') !== false);
+check('api env añade las claves nuevas', strpos($envContent, 'M4_API_KEY_HASH=abc') !== false && strpos($envContent, 'M4_API_SIGNING_SECRET=def') !== false);
+check('api env no duplica claves', substr_count($envContent, 'M4_API_KEY_HASH=') === 1);
+m4_api_env_write(['M4_API_KEY_HASH' => 'ghi'], $envTmp);
+check('api env reemplaza el valor', strpos((string)file_get_contents($envTmp), 'M4_API_KEY_HASH=ghi') !== false);
+m4_api_env_write(['M4_API_KEY_HASH' => null], $envTmp);
+$envContent = (string)file_get_contents($envTmp);
+check('api env elimina la clave', strpos($envContent, 'M4_API_KEY_HASH=') === false && strpos($envContent, 'M4_API_SIGNING_SECRET=def') !== false);
+@unlink($envTmp);
+
+putenv('M4_API_KEY_HASH=abc');
+putenv('M4_API_SIGNING_SECRET=def');
+check('api configured detecta credenciales', m4_api_configured() === true);
+putenv('M4_API_KEY_HASH');
+putenv('M4_API_SIGNING_SECRET');
+check('api configured sin credenciales', m4_api_configured() === false);
 
 check('api no genera pageviews', (int)analytics_stats($from, $today)['actions'] === $viewsBefore);
 

@@ -27,25 +27,103 @@ function m4_api_env($key, $default = null) {
     $value = getenv((string)$key);
     if ($value !== false && $value !== '') return (string)$value;
 
-    static $fileVars = null;
-    if ($fileVars === null) {
-        $fileVars = [];
-        $envFile = dirname(__DIR__) . '/.env';
-        if (is_file($envFile)) {
-            @chmod($envFile, 0600);
-            $lines = @file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-            foreach ($lines as $line) {
-                $line = trim($line);
-                if ($line === '' || $line[0] === '#') continue;
-                $pos = strpos($line, '=');
-                if ($pos === false) continue;
-                $k = trim(substr($line, 0, $pos));
-                $v = trim(substr($line, $pos + 1));
-                if ($k !== '') $fileVars[$k] = $v;
-            }
+    $envFile = m4_api_env_path();
+    if (!is_file($envFile)) return $default;
+    @chmod($envFile, 0600);
+    $lines = @file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === '#') continue;
+        $pos = strpos($line, '=');
+        if ($pos === false) continue;
+        if (trim(substr($line, 0, $pos)) !== (string)$key) continue;
+        return trim(substr($line, $pos + 1));
+    }
+    return $default;
+}
+
+// Ruta del .env del servidor (public_html/.env).
+function m4_api_env_path() {
+    return dirname(__DIR__) . '/.env';
+}
+
+// ¿Están configuradas las credenciales de la API?
+function m4_api_configured() {
+    return (string)m4_api_env('M4_API_KEY_HASH', '') !== ''
+        && (string)m4_api_env('M4_API_SIGNING_SECRET', '') !== '';
+}
+
+// Clave de API nueva (solo se muestra al generarla).
+function m4_api_generate_key() {
+    return 'm4_live_' . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+}
+
+// Secreto de firma nuevo: 32 bytes aleatorios en hexadecimal.
+function m4_api_generate_secret() {
+    return bin2hex(random_bytes(32));
+}
+
+// Escribe/actualiza claves en el .env preservando el resto de líneas.
+// Un valor null elimina esa clave. Devuelve true si se guardó.
+// $path solo se usa en las pruebas.
+function m4_api_env_write(array $values, $path = null) {
+    $path = $path !== null ? (string)$path : m4_api_env_path();
+
+    if (!is_file($path)) {
+        if (!is_writable(dirname($path))) return false;
+        if (@touch($path) === false) return false;
+    }
+    if (!is_writable($path)) return false;
+
+    $lines = @file($path, FILE_IGNORE_NEW_LINES) ?: [];
+    $pending = $values;
+    $out = [];
+    foreach ($lines as $line) {
+        $trim = trim($line);
+        $key = null;
+        if ($trim !== '' && $trim[0] !== '#' && strpos($trim, '=') !== false) {
+            $key = trim(substr($trim, 0, strpos($trim, '=')));
+        }
+        if ($key !== null && array_key_exists($key, $pending)) {
+            if ($pending[$key] !== null) $out[] = $key . '=' . $pending[$key];
+            unset($pending[$key]);
+        } else {
+            $out[] = $line;
         }
     }
-    return array_key_exists((string)$key, $fileVars) ? $fileVars[(string)$key] : $default;
+    foreach ($pending as $key => $value) {
+        if ($value !== null) $out[] = $key . '=' . $value;
+    }
+
+    $content = $out ? implode(PHP_EOL, $out) . PHP_EOL : '';
+    $tmp = $path . '.tmp.' . bin2hex(random_bytes(4));
+    if (@file_put_contents($tmp, $content, LOCK_EX) === false) return false;
+    @chmod($tmp, 0600);
+
+    // rename() no siempre sobrescribe en Windows; copy() es el respaldo.
+    $ok = @rename($tmp, $path);
+    if (!$ok) {
+        $ok = @copy($tmp, $path);
+        @unlink($tmp);
+    }
+    @chmod($path, 0600);
+    return (bool)$ok;
+}
+
+// Último uso de la API según los eventos de auditoría (null si nunca).
+function m4_api_last_use() {
+    global $db;
+    try {
+        if (!$db) return null;
+        if (function_exists('ensureLogTable')) ensureLogTable();
+        $stmt = $db->query("SELECT created_at, event FROM admin_logs
+            WHERE event IN ('api_post_created','api_post_published','api_post_updated')
+            ORDER BY id DESC LIMIT 1");
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    } catch (\Throwable $e) {
+        return null;
+    }
 }
 
 // Cabecera HTTP normalizada (X-M4-Timestamp -> HTTP_X_M4_TIMESTAMP).

@@ -891,6 +891,16 @@ body.theme-finsec-dark .admin-logout:hover { background: rgba(127, 29, 29, 0.25)
 /* Tabla de publicaciones */
 .col-check { width: 40px; }
 .col-actions { width: 1%; white-space: nowrap; }
+.posts-table { table-layout: fixed; }
+.posts-table .col-check { width: 40px; }
+.posts-table .col-status { width: 130px; }
+.posts-table .col-date { width: 165px; }
+.posts-table .col-actions { width: 190px; }
+.posts-table td { overflow: hidden; }
+.posts-table td.col-title,
+.posts-table td.col-title .post-cell,
+.posts-table td.col-title .post-cell-title-row { min-width: 0; }
+.posts-table .row-actions { flex-wrap: wrap; }
 .post-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .post-cell-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .post-cell-title { font-weight: 600; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -936,13 +946,25 @@ body.theme-finsec-dark .status-pill.scheduled { color: #60a5fa; }
 .editor-side .admin-card { margin-bottom: 16px; }
 .editor-submit { width: 100%; margin-top: 4px; }
 
+/* Gestión de credenciales de la API */
+.api-secret-card { border-color: var(--brand-300); background: var(--brand-50); }
+body.theme-finsec-dark .api-secret-card { background: rgba(124, 45, 18, 0.2); border-color: var(--brand-700); }
+.api-secret-help { font-size: 0.8125rem; color: var(--text-2); margin-bottom: 12px; }
+.api-secret-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.api-secret-label { font-size: 0.75rem; font-weight: 600; color: var(--text-2); min-width: 110px; }
+.api-secret-row code { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 6px 10px; font-size: 0.8125rem; }
+.api-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.api-doc { white-space: pre-wrap; background: var(--muted); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px; font-size: 0.8125rem; overflow: auto; }
+
 @media (max-width: 1024px) {
     .editor-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
     .admin-header-cta span { display: none; }
     .admin-header-cta { padding: 6px 10px; }
-    .post-date { display: none; }
+    .posts-table .col-date { display: none; }
+    .posts-table .col-actions { width: 150px; }
+    .posts-table .col-status { width: 110px; }
 }
 
 /* ===================================================================

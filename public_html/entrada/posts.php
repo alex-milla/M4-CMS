@@ -222,14 +222,14 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
             ?>
 
             <?php if (!empty($posts)): ?>
-                <div class="admin-table-container">
-                    <table class="admin-table">
+                <div class="admin-table-container posts-table-container">
+                    <table class="admin-table posts-table">
                         <thead>
                             <tr>
                                 <th class="col-check"><input type="checkbox" id="selectAllBox" onchange="toggleSelectAll(this.checked)" aria-label="<?php echo htmlspecialchars($tbl_col_select); ?>"></th>
-                                <th><?php echo htmlspecialchars($tbl_col_title); ?></th>
-                                <th><?php echo htmlspecialchars($tbl_col_status); ?></th>
-                                <th><?php echo htmlspecialchars($tbl_col_date); ?></th>
+                                <th class="col-title"><?php echo htmlspecialchars($tbl_col_title); ?></th>
+                                <th class="col-status"><?php echo htmlspecialchars($tbl_col_status); ?></th>
+                                <th class="col-date"><?php echo htmlspecialchars($tbl_col_date); ?></th>
                                 <th class="col-actions"><?php echo htmlspecialchars($tbl_col_actions); ?></th>
                             </tr>
                         </thead>
@@ -244,7 +244,7 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
                             ?>
                             <tr>
                                 <td class="col-check"><input type="checkbox" name="selected_posts[]" value="<?php echo (int)$post['id']; ?>" form="bulkForm" onchange="updateBulk()"></td>
-                                <td>
+                                <td class="col-title">
                                     <div class="post-cell">
                                         <div class="post-cell-title-row">
                                             <?php if ($pinOrder > 0): ?>
@@ -258,10 +258,10 @@ $lenFunc = function_exists('mb_strlen') ? 'mb_strlen' : 'strlen';
                                         </span>
                                     </div>
                                 </td>
-                                <td>
+                                <td class="col-status">
                                     <span class="status-pill <?php echo $stateKey; ?>"><span class="status-dot"></span><?php echo htmlspecialchars($stateLabel); ?></span>
                                 </td>
-                                <td class="mono post-date"><?php echo htmlspecialchars($post['created_at']); ?></td>
+                                <td class="mono post-date col-date"><?php echo htmlspecialchars($post['created_at']); ?></td>
                                 <td class="col-actions">
                                     <div class="row-actions">
                                         <?php if ($pinOrder > 0): ?>

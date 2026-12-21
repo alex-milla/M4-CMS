@@ -33,6 +33,7 @@ function adminLayoutHead(array $opts = []) {
     list($nav_settings, )  = t('admin_settings');
     list($nav_logs, )      = t('nav_logs');
     list($nav_stats, )     = t('nav_stats');
+    list($nav_api, )       = t('nav_api');
     list($nav_widgets, )   = t('nav_widgets');
     list($btn_new_post, )  = t('btn_new_post');
     list($nav_update, )    = t('nav_update');
@@ -93,6 +94,10 @@ function adminLayoutHead(array $opts = []) {
             <a href="settings.php"<?php echo $act('settings'); ?>>
                 <?php echo finsec_icon('settings', 18); ?>
                 <span><?php echo htmlspecialchars($nav_settings); ?></span>
+            </a>
+            <a href="api-settings.php"<?php echo $act('api'); ?>>
+                <?php echo finsec_icon('code', 18); ?>
+                <span><?php echo htmlspecialchars($nav_api); ?></span>
             </a>
             <a href="update.php"<?php echo $act('update'); ?>>
                 <?php echo finsec_icon('download', 18); ?>
